@@ -27,6 +27,7 @@ public sealed class CliScrapeProvider : IUsageProvider
 
     private DateTimeOffset? _lastRunAt;
     private UsageResult? _lastResult;
+    private volatile bool _bypassThrottle;
 
     public CliScrapeProvider(Tool tool, string workingDirectory, CliSessionFactory sessionFactory, TimeProvider timeProvider)
     {
@@ -43,13 +44,17 @@ public sealed class CliScrapeProvider : IUsageProvider
 
     public Tool Tool => _tool;
 
+    public void BypassThrottleOnce() => _bypassThrottle = true;
+
     public async Task<UsageResult> GetUsageAsync(CancellationToken cancellationToken)
     {
         await _lock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             var now = _timeProvider.GetUtcNow();
-            if (_lastRunAt is { } lastRunAt && _lastResult is { } lastResult)
+            var bypass = _bypassThrottle;
+            _bypassThrottle = false;
+            if (!bypass && _lastRunAt is { } lastRunAt && _lastResult is { } lastResult)
             {
                 // Self-imposed throttle, mirrors how the real APIs would rate-limit repeated requests.
                 // A failed attempt gets a shorter cooldown so transient issues (e.g. expired token, update prompt) can recover sooner.

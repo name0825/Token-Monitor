@@ -90,6 +90,34 @@ public class CliScrapeProviderTests
     }
 
     [Fact]
+    public async Task GetUsageAsync_StartsSessionOnce_AfterBypassThrottleOnce_ThenReturnsCachedResult()
+    {
+        using var tempDirectory = new TempDirectory();
+        var callCount = 0;
+        var timeProvider = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var provider = new CliScrapeProvider(Tool.Codex, tempDirectory.Path, (_, _) =>
+        {
+            callCount++;
+            return new FakeCliSession(CodexNormalStartup, ReadCodexFixture());
+        }, timeProvider);
+
+        var first = await provider.GetUsageAsync(CancellationToken.None);
+        timeProvider.Now += TimeSpan.FromMinutes(5);
+        provider.BypassThrottleOnce();
+        var second = await provider.GetUsageAsync(CancellationToken.None);
+
+        Assert.Equal(2, callCount);
+        Assert.True(second.IsSuccess);
+
+        timeProvider.Now += TimeSpan.FromMinutes(1);
+        var third = await provider.GetUsageAsync(CancellationToken.None);
+
+        Assert.Equal(2, callCount);
+        Assert.Same(second, third);
+        Assert.True(first.IsSuccess);
+    }
+
+    [Fact]
     public async Task GetUsageAsync_RetriesAfterTwoMinutes_FollowingAFailure_ButNotBefore()
     {
         using var tempDirectory = new TempDirectory();

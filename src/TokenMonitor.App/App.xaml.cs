@@ -27,6 +27,8 @@ public partial class App : Application
     private HttpClient? _httpClient;
     private UsagePoller? _claudePoller;
     private UsagePoller? _codexPoller;
+    private CliScrapeProvider? _claudeCli;
+    private CliScrapeProvider? _codexCli;
     private CodexSessionWatcher? _codexWatcher;
     private TaskbarIcon? _trayIcon;
     private OverlayWindow? _window;
@@ -64,15 +66,17 @@ public partial class App : Application
             MinimumInterval = TimeSpan.FromSeconds(3),
         };
 
+        _claudeCli = new CliScrapeProvider(Tool.Claude);
         _claudePoller = new UsagePoller(
             new FallbackUsageProvider(
                 new ClaudeOAuthProvider(_httpClient, ClaudeOAuthProvider.ResolveDefaultCredentialsPath(), TimeProvider.System),
-                new CliScrapeProvider(Tool.Claude)),
+                _claudeCli),
             options);
+        _codexCli = new CliScrapeProvider(Tool.Codex);
         _codexPoller = new UsagePoller(
             new FallbackUsageProvider(
                 new CodexLogProvider(sessionsDirectory),
-                new CliScrapeProvider(Tool.Codex),
+                _codexCli,
                 TimeSpan.FromMinutes(10),
                 TimeProvider.System),
             options);
@@ -471,11 +475,13 @@ public partial class App : Application
     {
         if (_settings.ShowClaude)
         {
+            _claudeCli?.BypassThrottleOnce();
             TrackRefreshTask(RefreshPollerAsync(_claudePoller));
         }
 
         if (_settings.ShowCodex)
         {
+            _codexCli?.BypassThrottleOnce();
             OnCodexSessionsChanged(this, EventArgs.Empty);
         }
     }
