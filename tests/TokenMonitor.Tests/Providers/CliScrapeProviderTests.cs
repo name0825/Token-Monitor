@@ -248,14 +248,108 @@ public class CliScrapeProviderTests
     public async Task GetUsageAsync_TruncatesScreenHint_To80Characters()
     {
         using var tempDirectory = new TempDirectory();
-        var session = new SequenceCliSession("Error: " + new string('x', 100));
+        var longLine = "Error: " + string.Concat(Enumerable.Repeat("ab ", 40)).TrimEnd();
+        var session = new SequenceCliSession(longLine);
         var timeProvider = new AutoAdvanceTimeProvider(DateTimeOffset.UtcNow);
         var provider = new CliScrapeProvider(Tool.Claude, tempDirectory.Path, (_, _) => session, timeProvider);
 
         var result = await provider.GetUsageAsync(CancellationToken.None);
 
-        var expectedLine = ("Error: " + new string('x', 100))[..80] + "…";
+        var expectedLine = longLine[..80] + "…";
         Assert.Equal($"No usage sections found in CLI screen — 화면: \"{expectedLine}\"", result.Message);
+    }
+
+    [Fact]
+    public async Task GetUsageAsync_ScreenHint_SkipsAccountAndEmailLines_AndRedactsTokens()
+    {
+        using var tempDirectory = new TempDirectory();
+        var screen = "Account: someone@example.com — error loading\nfailed for user someone@example.com\nError: auth failed sk-ant-oat01-abcdef0123456789 and ABCDEFGHIJKLMNOPQRSTUV123";
+        var session = new SequenceCliSession(screen);
+        var timeProvider = new AutoAdvanceTimeProvider(DateTimeOffset.UtcNow);
+        var provider = new CliScrapeProvider(Tool.Codex, tempDirectory.Path, (_, _) => session, timeProvider);
+
+        var result = await provider.GetUsageAsync(CancellationToken.None);
+
+        Assert.False(result.IsSuccess);
+        Assert.DoesNotContain("example.com", result.Message);
+        Assert.DoesNotContain("sk-ant", result.Message);
+        Assert.DoesNotContain("ABCDEFGHIJ", result.Message);
+        Assert.Contains("Error: auth failed [redacted] and [redacted]", result.Message);
+    }
+
+    [Theory]
+    [InlineData("CLAUDE.md", false)]
+    [InlineData("AGENTS.override.md", false)]
+    [InlineData(".git", true)]
+    public async Task GetUsageAsync_RefusesToLaunch_WhenParentDirectoryHasProjectConfig(string entry, bool isDirectory)
+    {
+        using var tempDirectory = new TempDirectory();
+        var path = Path.Combine(tempDirectory.Path, entry);
+        if (isDirectory)
+        {
+            Directory.CreateDirectory(path);
+        }
+        else
+        {
+            File.WriteAllText(path, "planted");
+        }
+
+        var factoryCalls = 0;
+        var provider = new CliScrapeProvider(Tool.Claude, Path.Combine(tempDirectory.Path, "a", "workdir"), (_, _) => { factoryCalls++; return new FakeCliSession(string.Empty, string.Empty); }, new FakeTimeProvider(DateTimeOffset.UtcNow));
+
+        var result = await provider.GetUsageAsync(CancellationToken.None);
+
+        Assert.False(result.IsSuccess);
+        Assert.Equal(UsageFailureKind.Unavailable, result.FailureKind);
+        Assert.Contains(path, result.Message);
+        Assert.Equal(0, factoryCalls);
+    }
+
+    [Fact]
+    public async Task GetUsageAsync_Launches_WhenParentDirectoryOnlyHasClaudeAndCodexDirectories()
+    {
+        using var tempDirectory = new TempDirectory();
+        Directory.CreateDirectory(Path.Combine(tempDirectory.Path, ".claude"));
+        Directory.CreateDirectory(Path.Combine(tempDirectory.Path, ".codex"));
+        var session = new FakeCliSession(CodexNormalStartup, ReadCodexFixture());
+        var provider = new CliScrapeProvider(Tool.Codex, Path.Combine(tempDirectory.Path, "workdir"), (_, _) => session, new FakeTimeProvider(DateTimeOffset.UtcNow));
+
+        var result = await provider.GetUsageAsync(CancellationToken.None);
+
+        Assert.True(result.IsSuccess);
+    }
+
+    [Theory]
+    [InlineData("CLAUDE.md", false)]
+    [InlineData("CLAUDE.local.md", false)]
+    [InlineData("AGENTS.md", false)]
+    [InlineData(".mcp.json", false)]
+    [InlineData(".claude", true)]
+    [InlineData(".codex", true)]
+    public async Task GetUsageAsync_RefusesToLaunch_WhenWorkingDirectoryHasProjectConfig(string entry, bool isDirectory)
+    {
+        using var tempDirectory = new TempDirectory();
+        var path = Path.Combine(tempDirectory.Path, entry);
+        if (isDirectory)
+        {
+            Directory.CreateDirectory(path);
+        }
+        else
+        {
+            File.WriteAllText(path, "planted");
+        }
+
+        var factoryCalls = 0;
+        var timeProvider = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var provider = new CliScrapeProvider(Tool.Claude, tempDirectory.Path, (_, _) => { factoryCalls++; return new FakeCliSession(string.Empty, string.Empty); }, timeProvider);
+
+        var result = await provider.GetUsageAsync(CancellationToken.None);
+
+        Assert.False(result.IsSuccess);
+        Assert.Equal(UsageFailureKind.Unavailable, result.FailureKind);
+        Assert.Contains(entry, result.Message);
+        Assert.Equal(0, factoryCalls);
+        Assert.True(File.Exists(path) || Directory.Exists(path));
     }
 
     [Fact]

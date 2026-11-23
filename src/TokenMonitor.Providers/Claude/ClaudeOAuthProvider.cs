@@ -28,7 +28,13 @@ public sealed class ClaudeOAuthProvider : IUsageProvider
         {
             using var stream = new FileStream(_credentialsPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             using var reader = new StreamReader(stream);
-            json = await reader.ReadToEndAsync(cancellationToken);
+            var text = await BoundedText.ReadToEndAsync(reader, BoundedText.MaxChars, cancellationToken);
+            if (text is null)
+            {
+                return UsageResult.Failure(UsageFailureKind.InvalidData, "Credentials file is too large");
+            }
+
+            json = text;
         }
         catch (FileNotFoundException)
         {
@@ -71,7 +77,7 @@ public sealed class ClaudeOAuthProvider : IUsageProvider
         HttpResponseMessage response;
         try
         {
-            response = await _httpClient.SendAsync(request, cancellationToken);
+            response = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
         }
         catch (HttpRequestException)
         {
@@ -99,10 +105,29 @@ public sealed class ClaudeOAuthProvider : IUsageProvider
                 return UsageResult.Failure(UsageFailureKind.Unavailable, $"Usage endpoint returned {(int)response.StatusCode}");
             }
 
+            if (response.Content.Headers.ContentLength > BoundedText.MaxChars)
+            {
+                return UsageResult.Failure(UsageFailureKind.InvalidData, "Usage endpoint response is too large");
+            }
+
+            using var bodyCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            if (_httpClient.Timeout != Timeout.InfiniteTimeSpan)
+            {
+                bodyCts.CancelAfter(_httpClient.Timeout);
+            }
+
             string body;
             try
             {
-                body = await response.Content.ReadAsStringAsync(cancellationToken);
+                using var bodyStream = await response.Content.ReadAsStreamAsync(bodyCts.Token);
+                using var bodyReader = new StreamReader(bodyStream);
+                var text = await BoundedText.ReadToEndAsync(bodyReader, BoundedText.MaxChars, bodyCts.Token);
+                if (text is null)
+                {
+                    return UsageResult.Failure(UsageFailureKind.InvalidData, "Usage endpoint response is too large");
+                }
+
+                body = text;
             }
             catch (HttpRequestException)
             {
@@ -112,7 +137,7 @@ public sealed class ClaudeOAuthProvider : IUsageProvider
             {
                 return UsageResult.Failure(UsageFailureKind.Unavailable, "Failed to read usage endpoint response");
             }
-            catch (TaskCanceledException) when (!cancellationToken.IsCancellationRequested)
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
                 return UsageResult.Failure(UsageFailureKind.Unavailable, "Reading usage endpoint response timed out");
             }

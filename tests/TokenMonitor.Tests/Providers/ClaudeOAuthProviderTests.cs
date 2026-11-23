@@ -249,6 +249,126 @@ public class ClaudeOAuthProviderTests
     }
 
     [Fact]
+    public async Task GetUsageAsync_ReturnsInvalidData_WhenCredentialsFileIsOversized()
+    {
+        using var tempDir = new TempDirectory();
+        var path = Path.Combine(tempDir.Path, "credentials.json");
+        File.WriteAllText(path, new string(' ', 2 * 1024 * 1024));
+        var handler = new FakeHttpMessageHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)));
+        using var httpClient = new HttpClient(handler);
+
+        var provider = new ClaudeOAuthProvider(httpClient, path, new FakeTimeProvider(DateTimeOffset.UtcNow));
+        var result = await provider.GetUsageAsync(CancellationToken.None);
+
+        Assert.False(result.IsSuccess);
+        Assert.Equal(UsageFailureKind.InvalidData, result.FailureKind);
+        Assert.Empty(handler.Requests);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task GetUsageAsync_ReturnsInvalidData_WhenResponseBodyIsOversized(bool declareLength)
+    {
+        using var tempDir = new TempDirectory();
+        var now = DateTimeOffset.Parse("2026-09-16T00:00:00+00:00");
+        var credentialsPath = WriteCredentialsFile(tempDir.Path, now.AddHours(1));
+        var handler = new FakeHttpMessageHandler((_, _) =>
+        {
+            var bytes = new byte[2 * 1024 * 1024];
+            Array.Fill(bytes, (byte)' ');
+            HttpContent content = declareLength ? new ByteArrayContent(bytes) : new StreamContent(new UnknownLengthStream(bytes));
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = content });
+        });
+        using var httpClient = new HttpClient(handler);
+
+        var provider = new ClaudeOAuthProvider(httpClient, credentialsPath, new FakeTimeProvider(now));
+        var result = await provider.GetUsageAsync(CancellationToken.None);
+
+        Assert.False(result.IsSuccess);
+        Assert.Equal(UsageFailureKind.InvalidData, result.FailureKind);
+    }
+
+    [Fact]
+    public async Task GetUsageAsync_ReturnsUnavailable_WhenResponseBodyStalls()
+    {
+        using var tempDir = new TempDirectory();
+        var now = DateTimeOffset.Parse("2026-09-16T00:00:00+00:00");
+        var credentialsPath = WriteCredentialsFile(tempDir.Path, now.AddHours(1));
+        var handler = new FakeHttpMessageHandler((_, _) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(new StalledStream()) }));
+        using var httpClient = new HttpClient(handler) { Timeout = TimeSpan.FromMilliseconds(200) };
+
+        var provider = new ClaudeOAuthProvider(httpClient, credentialsPath, new FakeTimeProvider(now));
+        var result = await provider.GetUsageAsync(CancellationToken.None);
+
+        Assert.False(result.IsSuccess);
+        Assert.Equal(UsageFailureKind.Unavailable, result.FailureKind);
+    }
+
+    [Fact]
+    public async Task GetUsageAsync_PropagatesCancellation_WhenCallerCancelsDuringBodyRead()
+    {
+        using var tempDir = new TempDirectory();
+        var now = DateTimeOffset.Parse("2026-09-16T00:00:00+00:00");
+        var credentialsPath = WriteCredentialsFile(tempDir.Path, now.AddHours(1));
+        var handler = new FakeHttpMessageHandler((_, _) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(new StalledStream()) }));
+        using var httpClient = new HttpClient(handler);
+        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(200));
+
+        var provider = new ClaudeOAuthProvider(httpClient, credentialsPath, new FakeTimeProvider(now));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => provider.GetUsageAsync(cts.Token));
+    }
+
+    private sealed class StalledStream : Stream
+    {
+        public override bool CanRead => true;
+
+        public override bool CanSeek => false;
+
+        public override bool CanWrite => false;
+
+        public override long Length => throw new NotSupportedException();
+
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override void Flush()
+        {
+        }
+
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+            return 0;
+        }
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    private sealed class UnknownLengthStream : MemoryStream
+    {
+        public UnknownLengthStream(byte[] buffer) : base(buffer)
+        {
+        }
+
+        public override bool CanSeek => false;
+
+        public override long Length => throw new NotSupportedException();
+    }
+
+    [Fact]
     public void ResolveDefaultCredentialsPath_UsesClaudeConfigDir_WhenSet()
     {
         var path = ClaudeOAuthProvider.ResolveDefaultCredentialsPath(@"C:\custom\config", @"C:\Users\someone");

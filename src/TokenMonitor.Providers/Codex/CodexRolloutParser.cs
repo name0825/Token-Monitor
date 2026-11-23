@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using TokenMonitor.Core;
 
@@ -6,6 +7,8 @@ namespace TokenMonitor.Providers.Codex;
 
 public static class CodexRolloutParser
 {
+    private const int MaxLineLength = 1024 * 1024;
+
     public static UsageResult ParseLatest(IEnumerable<string> lines)
     {
         JsonElement? latestRateLimits = null;
@@ -24,12 +27,70 @@ public static class CodexRolloutParser
         JsonElement? latestRateLimits = null;
         var latestTimestamp = default(DateTimeOffset);
 
-        while (await reader.ReadLineAsync(cancellationToken) is { } line)
+        var lineReader = new BoundedLineReader(reader);
+        while (await lineReader.ReadLineAsync(cancellationToken) is { } line)
         {
             ConsiderLine(line, ref latestRateLimits, ref latestTimestamp);
         }
 
         return BuildResult(latestRateLimits, latestTimestamp);
+    }
+
+    private sealed class BoundedLineReader
+    {
+        private readonly TextReader _reader;
+        private readonly char[] _buffer = new char[8192];
+        private int _position;
+        private int _length;
+
+        public BoundedLineReader(TextReader reader)
+        {
+            _reader = reader;
+        }
+
+        public async ValueTask<string?> ReadLineAsync(CancellationToken cancellationToken)
+        {
+            var builder = new StringBuilder();
+            var overflow = false;
+            var any = false;
+            while (true)
+            {
+                if (_position == _length)
+                {
+                    _length = await _reader.ReadAsync(_buffer.AsMemory(), cancellationToken);
+                    _position = 0;
+                    if (_length == 0)
+                    {
+                        return any ? (overflow ? string.Empty : builder.ToString()) : null;
+                    }
+                }
+
+                any = true;
+                var span = _buffer.AsSpan(_position, _length - _position);
+                var newline = span.IndexOf('\n');
+                var take = newline < 0 ? span.Length : newline;
+                if (!overflow)
+                {
+                    if (builder.Length + take > MaxLineLength)
+                    {
+                        overflow = true;
+                        builder.Clear();
+                    }
+                    else
+                    {
+                        builder.Append(span[..take]);
+                    }
+                }
+
+                if (newline >= 0)
+                {
+                    _position += newline + 1;
+                    return overflow ? string.Empty : builder.ToString();
+                }
+
+                _position = _length;
+            }
+        }
     }
 
     private static void ConsiderLine(string line, ref JsonElement? latestRateLimits, ref DateTimeOffset latestTimestamp)

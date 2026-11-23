@@ -12,8 +12,8 @@ internal sealed class ConPtyCliSession : ICliSession
         _session = session;
     }
 
-    public static ConPtyCliSession Start(string commandLine, string workingDirectory) =>
-        new(ConPtySession.Start(commandLine, workingDirectory, Columns, Rows));
+    public static ConPtyCliSession Start(string commandLine, string workingDirectory, IReadOnlyDictionary<string, string>? environment = null) =>
+        new(ConPtySession.Start(commandLine, workingDirectory, Columns, Rows, environment));
 
     public Task WriteAsync(string text, CancellationToken cancellationToken) =>
         _session.WriteAsync(text, cancellationToken);

@@ -41,7 +41,29 @@ public sealed class ConPtySession : IAsyncDisposable
         _pumpTask = Task.Run(() => PumpOutputAsync(_pumpCts.Token));
     }
 
-    public static ConPtySession Start(string commandLine, string workingDirectory, short columns = 120, short rows = 40)
+    private static string BuildEnvironmentBlock(IReadOnlyDictionary<string, string> overrides)
+    {
+        var merged = new SortedDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (System.Collections.DictionaryEntry entry in Environment.GetEnvironmentVariables())
+        {
+            merged[(string)entry.Key] = (string?)entry.Value ?? string.Empty;
+        }
+
+        foreach (var (name, value) in overrides)
+        {
+            merged[name] = value;
+        }
+
+        var block = new StringBuilder();
+        foreach (var (name, value) in merged)
+        {
+            block.Append(name).Append('=').Append(value).Append('\0');
+        }
+
+        return block.Append('\0').ToString();
+    }
+
+    public static ConPtySession Start(string commandLine, string workingDirectory, short columns = 120, short rows = 40, IReadOnlyDictionary<string, string>? environment = null)
     {
         if (!ConPtyNativeMethods.CreatePipe(out var inputReadSide, out var inputWriteSide, IntPtr.Zero, 0))
         {
@@ -74,9 +96,17 @@ public sealed class ConPtySession : IAsyncDisposable
         IntPtr processHandle = IntPtr.Zero;
         IntPtr threadHandle = IntPtr.Zero;
         IntPtr jobHandle = IntPtr.Zero;
+        IntPtr environmentBlock = IntPtr.Zero;
 
         try
         {
+            var creationFlags = ConPtyNativeMethods.EXTENDED_STARTUPINFO_PRESENT;
+            if (environment is not null)
+            {
+                environmentBlock = Marshal.StringToHGlobalUni(BuildEnvironmentBlock(environment));
+                creationFlags |= ConPtyNativeMethods.CREATE_UNICODE_ENVIRONMENT;
+            }
+
             var size2 = IntPtr.Zero;
             ConPtyNativeMethods.InitializeProcThreadAttributeList(IntPtr.Zero, 1, 0, ref size2);
             attributeList = Marshal.AllocHGlobal(size2);
@@ -113,8 +143,8 @@ public sealed class ConPtySession : IAsyncDisposable
                     IntPtr.Zero,
                     IntPtr.Zero,
                     false,
-                    ConPtyNativeMethods.EXTENDED_STARTUPINFO_PRESENT,
-                    IntPtr.Zero,
+                    creationFlags,
+                    environmentBlock,
                     workingDirectory,
                     ref startupInfo,
                     out var processInfo))
@@ -182,6 +212,13 @@ public sealed class ConPtySession : IAsyncDisposable
             inputWriteSide.Dispose();
             outputReadSide.Dispose();
             throw;
+        }
+        finally
+        {
+            if (environmentBlock != IntPtr.Zero)
+            {
+                Marshal.FreeHGlobal(environmentBlock);
+            }
         }
     }
 

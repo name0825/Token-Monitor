@@ -150,6 +150,44 @@ public class CodexRolloutParserTests
     }
 
     [Fact]
+    public async Task ParseLatestAsync_SkipsOversizedLine_AndKeepsParsingAroundIt()
+    {
+        var before = """{"timestamp":"2026-09-15T15:01:00.000Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":50.0,"window_minutes":300,"resets_at":1789500974}}}}""";
+        var after = """{"timestamp":"2026-09-15T15:02:00.000Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":60.0,"window_minutes":300,"resets_at":1789500974}}}}""";
+        var oversized = "{\"junk\":\"" + new string('a', 2 * 1024 * 1024) + "\"}";
+        using var reader = new StringReader(string.Join("\n", before, oversized, after) + "\n");
+
+        var result = await CodexRolloutParser.ParseLatestAsync(reader, CancellationToken.None);
+
+        Assert.True(result.IsSuccess);
+        var fiveHour = Assert.Single(result.Snapshots!, s => s.Window == UsageWindow.FiveHour);
+        Assert.Equal(60.0, fiveHour.UsedPercent);
+    }
+
+    [Fact]
+    public async Task ParseLatestAsync_ReturnsNoData_WhenOnlyLineIsOversized()
+    {
+        using var reader = new StringReader(new string('a', 2 * 1024 * 1024));
+
+        var result = await CodexRolloutParser.ParseLatestAsync(reader, CancellationToken.None);
+
+        Assert.False(result.IsSuccess);
+        Assert.Equal(UsageFailureKind.NoData, result.FailureKind);
+    }
+
+    [Fact]
+    public async Task ParseLatestAsync_ParsesFixture_WithoutTrailingNewline()
+    {
+        var text = string.Join("\n", ReadFixtureLines());
+        using var reader = new StringReader(text);
+
+        var result = await CodexRolloutParser.ParseLatestAsync(reader, CancellationToken.None);
+
+        Assert.True(result.IsSuccess);
+        Assert.Equal(2, result.Snapshots!.Count);
+    }
+
+    [Fact]
     public void ParseLatest_UsesNewestTimestamp_WhenLinesAreOutOfOrder()
     {
         var newerLine = """{"timestamp":"2026-09-15T15:02:00.000Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":60.0,"window_minutes":300,"resets_at":1789500974}}}}""";

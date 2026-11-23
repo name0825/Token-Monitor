@@ -155,7 +155,7 @@ public partial class App : Application
         }
         catch (Exception ex)
         {
-            System.Diagnostics.Debug.WriteLine(ex);
+            System.Diagnostics.Debug.WriteLine(ex.GetType().FullName);
         }
 
         _trayIcon?.Dispose();
@@ -340,7 +340,11 @@ public partial class App : Application
         menu.Items.Add(new Separator());
 
         MenuItem exit = new() { Header = "종료" };
-        exit.Click += (_, _) => Current.Shutdown();
+        exit.Click += (_, _) =>
+        {
+            _window?.AllowClose();
+            Current.Shutdown();
+        };
         menu.Items.Add(exit);
 
         TaskbarIcon icon = new()
