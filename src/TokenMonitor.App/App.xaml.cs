@@ -262,6 +262,7 @@ public partial class App : Application
             if (Volatile.Read(ref _codexRefreshPending) == 0 ||
                 Interlocked.CompareExchange(ref _codexRefreshing, 1, 0) != 0)
             {
+                _codexCli?.CancelBypassThrottle();
                 return;
             }
         }
@@ -480,13 +481,25 @@ public partial class App : Application
         if (_settings.ShowClaude)
         {
             _claudeCli?.BypassThrottleOnce();
-            TrackRefreshTask(RefreshPollerAsync(_claudePoller));
+            TrackRefreshTask(RefreshClaudeManuallyAsync());
         }
 
         if (_settings.ShowCodex)
         {
             _codexCli?.BypassThrottleOnce();
             OnCodexSessionsChanged(this, EventArgs.Empty);
+        }
+    }
+
+    private async Task RefreshClaudeManuallyAsync()
+    {
+        try
+        {
+            await RefreshPollerAsync(_claudePoller).ConfigureAwait(false);
+        }
+        finally
+        {
+            _claudeCli?.CancelBypassThrottle();
         }
     }
 

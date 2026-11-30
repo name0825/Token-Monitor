@@ -20,7 +20,7 @@ internal static partial class CliScreenPatterns
         RegexOptions.IgnoreCase)]
     public static partial Regex CodexLimitLine();
 
-    [GeneratedRegex(@"do you trust the files in this folder|trust this folder|trust the files in this folder", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"do you trust the files in this folder|trust this folder|trust the files in this folder|trust the contents of this (?:directory|folder)", RegexOptions.IgnoreCase)]
     public static partial Regex TrustPrompt();
 
     [GeneratedRegex(@"please run\s*/login|not logged in|log in to (?:continue|use)", RegexOptions.IgnoreCase)]

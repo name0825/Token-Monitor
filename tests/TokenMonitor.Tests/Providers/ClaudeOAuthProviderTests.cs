@@ -322,6 +322,135 @@ public class ClaudeOAuthProviderTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => provider.GetUsageAsync(cts.Token));
     }
 
+    [Fact]
+    public async Task GetUsageAsync_UsesSingleDeadline_ForHeadersAndBody()
+    {
+        using var tempDir = new TempDirectory();
+        var now = DateTimeOffset.Parse("2026-09-16T00:00:00+00:00");
+        var credentialsPath = WriteCredentialsFile(tempDir.Path, now.AddHours(1));
+        var handler = new FakeHttpMessageHandler(async (_, token) =>
+        {
+            await Task.Delay(400, token);
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(new StalledStream()) };
+        });
+        using var httpClient = new HttpClient(handler) { Timeout = TimeSpan.FromMilliseconds(600) };
+
+        var provider = new ClaudeOAuthProvider(httpClient, credentialsPath, new FakeTimeProvider(now));
+        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+        var result = await provider.GetUsageAsync(CancellationToken.None);
+        stopwatch.Stop();
+
+        Assert.False(result.IsSuccess);
+        Assert.Equal(UsageFailureKind.Unavailable, result.FailureKind);
+        Assert.True(stopwatch.ElapsedMilliseconds < 900, $"elapsed {stopwatch.ElapsedMilliseconds}ms");
+    }
+
+    private static HttpResponseMessage RateLimitedResponse(TimeSpan? retryAfter = null)
+    {
+        var response = new HttpResponseMessage(HttpStatusCode.TooManyRequests);
+        if (retryAfter is not null)
+        {
+            response.Headers.RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(retryAfter.Value);
+        }
+
+        return response;
+    }
+
+    [Fact]
+    public async Task GetUsageAsync_SkipsRequest_WhileRateLimitGateIsActive_ThenRetriesAfterBackoff()
+    {
+        using var tempDir = new TempDirectory();
+        var now = DateTimeOffset.Parse("2026-09-16T00:00:00+00:00");
+        var credentialsPath = WriteCredentialsFile(tempDir.Path, now.AddHours(10));
+        var time = new FakeTimeProvider(now);
+        var handler = new FakeHttpMessageHandler((_, _) => Task.FromResult(RateLimitedResponse()));
+        using var httpClient = new HttpClient(handler);
+        var provider = new ClaudeOAuthProvider(httpClient, credentialsPath, time);
+
+        var first = await provider.GetUsageAsync(CancellationToken.None);
+        Assert.Equal(UsageFailureKind.RateLimited, first.FailureKind);
+        Assert.Single(handler.Requests);
+
+        time.Now = now.AddSeconds(59);
+        var gated = await provider.GetUsageAsync(CancellationToken.None);
+        Assert.Equal(UsageFailureKind.RateLimited, gated.FailureKind);
+        Assert.Single(handler.Requests);
+
+        time.Now = now.AddSeconds(60);
+        var second = await provider.GetUsageAsync(CancellationToken.None);
+        Assert.Equal(UsageFailureKind.RateLimited, second.FailureKind);
+        Assert.Equal(2, handler.Requests.Count);
+
+        time.Now = now.AddSeconds(60 + 119);
+        await provider.GetUsageAsync(CancellationToken.None);
+        Assert.Equal(2, handler.Requests.Count);
+
+        time.Now = now.AddSeconds(60 + 120);
+        await provider.GetUsageAsync(CancellationToken.None);
+        Assert.Equal(3, handler.Requests.Count);
+    }
+
+    [Fact]
+    public async Task GetUsageAsync_HonorsRetryAfterHeader_AndCapsAtThirtyMinutes()
+    {
+        using var tempDir = new TempDirectory();
+        var now = DateTimeOffset.Parse("2026-09-16T00:00:00+00:00");
+        var credentialsPath = WriteCredentialsFile(tempDir.Path, now.AddHours(10));
+        var time = new FakeTimeProvider(now);
+        var retryAfter = TimeSpan.FromMinutes(5);
+        var handler = new FakeHttpMessageHandler((_, _) => Task.FromResult(RateLimitedResponse(retryAfter)));
+        using var httpClient = new HttpClient(handler);
+        var provider = new ClaudeOAuthProvider(httpClient, credentialsPath, time);
+
+        await provider.GetUsageAsync(CancellationToken.None);
+        time.Now = now.AddMinutes(4);
+        await provider.GetUsageAsync(CancellationToken.None);
+        Assert.Single(handler.Requests);
+
+        time.Now = now.AddMinutes(5);
+        retryAfter = TimeSpan.FromHours(5);
+        await provider.GetUsageAsync(CancellationToken.None);
+        Assert.Equal(2, handler.Requests.Count);
+
+        time.Now = now.AddMinutes(5 + 29);
+        await provider.GetUsageAsync(CancellationToken.None);
+        Assert.Equal(2, handler.Requests.Count);
+
+        time.Now = now.AddMinutes(5 + 30);
+        await provider.GetUsageAsync(CancellationToken.None);
+        Assert.Equal(3, handler.Requests.Count);
+    }
+
+    [Fact]
+    public async Task GetUsageAsync_ResetsRateLimitBackoff_AfterSuccess()
+    {
+        using var tempDir = new TempDirectory();
+        var now = DateTimeOffset.Parse("2026-09-16T00:00:00+00:00");
+        var credentialsPath = WriteCredentialsFile(tempDir.Path, now.AddHours(10));
+        var time = new FakeTimeProvider(now);
+        var limited = true;
+        var handler = new FakeHttpMessageHandler((_, _) => Task.FromResult(limited
+            ? RateLimitedResponse()
+            : new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(ReadUsageFixture()) }));
+        using var httpClient = new HttpClient(handler);
+        var provider = new ClaudeOAuthProvider(httpClient, credentialsPath, time);
+
+        await provider.GetUsageAsync(CancellationToken.None);
+        time.Now = now.AddMinutes(1);
+        await provider.GetUsageAsync(CancellationToken.None);
+        time.Now = now.AddMinutes(3);
+        limited = false;
+        var success = await provider.GetUsageAsync(CancellationToken.None);
+        Assert.True(success.IsSuccess);
+        Assert.Equal(3, handler.Requests.Count);
+
+        limited = true;
+        await provider.GetUsageAsync(CancellationToken.None);
+        time.Now = now.AddMinutes(3).AddSeconds(60);
+        await provider.GetUsageAsync(CancellationToken.None);
+        Assert.Equal(5, handler.Requests.Count);
+    }
+
     private sealed class StalledStream : Stream
     {
         public override bool CanRead => true;

@@ -150,6 +150,11 @@ public static class CodexRolloutParser
                 return;
             }
 
+            if (BuildSnapshot(rateLimits, "primary", timestamp) is null && BuildSnapshot(rateLimits, "secondary", timestamp) is null)
+            {
+                return;
+            }
+
             if (latestRateLimits is null || timestamp >= latestTimestamp)
             {
                 latestTimestamp = timestamp;

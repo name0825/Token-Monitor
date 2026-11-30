@@ -1,0 +1,16 @@
+ ▐▛███▛█   Claude Code v2.1.314
+▝▜██████▀  Opus 5.5 · Claude Pro
+ ▝▝   ▝▝   ~\AppData\Local\TokenMonitor\cli-workdir
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+> /usage
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⚠ Transcript saving is off — inherited [redacted] marker · restart with [redacted]…
+  > /usage                        Show session cost, plan usage, and activity stats
+    /usage-credits                Configure usage credits or request them from your admin when you hit a limit
+    /context                      Visualize current context usage as a colored grid
+    /effort                       Set effort level for model usage
+    /rate-limit-options           Manage usage limits and upgrade options
+    /passes                       Share a free week of Claude Code with friends and earn usage credits
+    /team-onboarding              Help teammates ramp on Claude Code with a guide from your usage

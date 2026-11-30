@@ -27,6 +27,66 @@ public class TerminalScreenTests
     }
 
     [Fact]
+    public void OscBeyondCap_InSingleWrite_TextAfterTerminatorRenders()
+    {
+        var screen = new TerminalScreen(20, 5);
+
+        screen.Write("\u001b]0;" + new string('a', 5000) + "\u001b\\hello");
+
+        Assert.Equal("hello", screen.Render());
+    }
+
+    [Fact]
+    public void OscBeyondCap_AcrossChunks_BodyIsDiscardedUntilTerminator()
+    {
+        var screen = new TerminalScreen(20, 5);
+
+        screen.Write("\u001b]8;;");
+        for (var n = 0; n < 6; n++)
+            screen.Write(new string('A', 1000));
+        screen.Write("\n> /usage\n\u001b");
+        screen.Write("\\hello");
+
+        Assert.Equal("hello", screen.Render());
+    }
+
+    [Fact]
+    public void CsiBeyondCap_AcrossChunks_IsDiscardedUntilFinalByte()
+    {
+        var screen = new TerminalScreen(20, 5);
+
+        screen.Write("\u001b[" + new string('1', 5000));
+        screen.Write(new string('1', 100) + "mok");
+
+        Assert.Equal("ok", screen.Render());
+    }
+
+    [Fact]
+    public void OscSplitAcrossWrites_WithinCap_StillCompletes()
+    {
+        var screen = new TerminalScreen(20, 5);
+
+        screen.Write("\u001b]0;" + new string('a', 3000));
+        screen.Write(new string('a', 500) + "\u0007ok");
+
+        Assert.Equal("ok", screen.Render());
+    }
+
+    [Fact]
+    public void IncrementalWrites_MatchSingleWrite()
+    {
+        const string input = "Line1\r\n\u001b[2CIndent\u001b[1;1HX\u001b[38;2;1;2;3mred\u001b[m\r\nend";
+        var whole = new TerminalScreen(20, 5);
+        whole.Write(input);
+
+        var chunked = new TerminalScreen(20, 5);
+        foreach (var ch in input)
+            chunked.Write(ch.ToString());
+
+        Assert.Equal(whole.Render(), chunked.Render());
+    }
+
+    [Fact]
     public void EscapeSequence_SplitAcrossWriteCalls_StillRenders()
     {
         var screen = new TerminalScreen(20, 5);

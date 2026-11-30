@@ -188,6 +188,21 @@ public class CodexRolloutParserTests
     }
 
     [Fact]
+    public void ParseLatest_KeepsOlderValidEvent_WhenNewerEventHasNoUsableWindows()
+    {
+        var validLine = """{"timestamp":"2026-09-15T15:01:00.000Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":50.0,"window_minutes":300,"resets_at":1789500974}}}}""";
+        var emptyLine = """{"timestamp":"2026-09-15T15:02:00.000Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{}}}""";
+        var unsupportedLine = """{"timestamp":"2026-09-15T15:03:00.000Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":70.0,"window_minutes":60,"resets_at":1789500974}}}}""";
+
+        var result = CodexRolloutParser.ParseLatest(new[] { validLine, emptyLine, unsupportedLine });
+
+        Assert.True(result.IsSuccess);
+        var fiveHour = Assert.Single(result.Snapshots!);
+        Assert.Equal(50.0, fiveHour.UsedPercent);
+        Assert.Equal(DateTimeOffset.Parse("2026-09-15T15:01:00.000Z"), fiveHour.ObservedAt);
+    }
+
+    [Fact]
     public void ParseLatest_UsesNewestTimestamp_WhenLinesAreOutOfOrder()
     {
         var newerLine = """{"timestamp":"2026-09-15T15:02:00.000Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":60.0,"window_minutes":300,"resets_at":1789500974}}}}""";

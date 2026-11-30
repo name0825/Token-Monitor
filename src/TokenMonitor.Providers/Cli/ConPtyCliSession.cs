@@ -21,12 +21,7 @@ internal sealed class ConPtyCliSession : ICliSession
     public Task WaitForIdleAsync(TimeSpan quietPeriod, TimeSpan hardTimeout, CancellationToken cancellationToken) =>
         _session.WaitForIdleAsync(quietPeriod, hardTimeout, cancellationToken);
 
-    public string RenderScreen()
-    {
-        var screen = new TerminalScreen(Columns, Rows);
-        screen.Write(_session.Snapshot());
-        return screen.Render();
-    }
+    public string RenderScreen() => _session.RenderScreen();
 
     public ValueTask DisposeAsync() => _session.DisposeAsync();
 }

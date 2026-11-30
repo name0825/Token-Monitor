@@ -15,7 +15,7 @@ public sealed class ConPtySession : IAsyncDisposable
     private readonly FileStream _inputWriter;
     private readonly FileStream _outputReader;
     private readonly Task _pumpTask;
-    private readonly StringBuilder _buffer = new();
+    private readonly TerminalScreen _screen;
     private readonly object _bufferLock = new();
     private readonly CancellationTokenSource _pumpCts = new();
 
@@ -29,8 +29,11 @@ public sealed class ConPtySession : IAsyncDisposable
         IntPtr processHandle,
         IntPtr threadHandle,
         FileStream inputWriter,
-        FileStream outputReader)
+        FileStream outputReader,
+        short columns,
+        short rows)
     {
+        _screen = new TerminalScreen(columns, rows);
         _pseudoConsole = pseudoConsole;
         _attributeList = attributeList;
         _jobHandle = jobHandle;
@@ -100,7 +103,7 @@ public sealed class ConPtySession : IAsyncDisposable
 
         try
         {
-            var creationFlags = ConPtyNativeMethods.EXTENDED_STARTUPINFO_PRESENT;
+            var creationFlags = ConPtyNativeMethods.EXTENDED_STARTUPINFO_PRESENT | ConPtyNativeMethods.CREATE_SUSPENDED;
             if (environment is not null)
             {
                 environmentBlock = Marshal.StringToHGlobalUni(BuildEnvironmentBlock(environment));
@@ -179,10 +182,15 @@ public sealed class ConPtySession : IAsyncDisposable
                 ThrowLastWin32Error("AssignProcessToJobObject failed.");
             }
 
+            if (ConPtyNativeMethods.ResumeThread(threadHandle) == uint.MaxValue)
+            {
+                ThrowLastWin32Error("ResumeThread failed.");
+            }
+
             var inputWriter = new FileStream(inputWriteSide, FileAccess.Write);
             var outputReader = new FileStream(outputReadSide, FileAccess.Read);
 
-            return new ConPtySession(pseudoConsole, attributeList, jobHandle, processHandle, threadHandle, inputWriter, outputReader);
+            return new ConPtySession(pseudoConsole, attributeList, jobHandle, processHandle, threadHandle, inputWriter, outputReader, columns, rows);
         }
         catch
         {
@@ -222,11 +230,11 @@ public sealed class ConPtySession : IAsyncDisposable
         }
     }
 
-    public string Snapshot()
+    public string RenderScreen()
     {
         lock (_bufferLock)
         {
-            return _buffer.ToString();
+            return _screen.Render();
         }
     }
 
@@ -319,7 +327,7 @@ public sealed class ConPtySession : IAsyncDisposable
                 {
                     lock (_bufferLock)
                     {
-                        _buffer.Append(charBuffer, 0, charCount);
+                        _screen.Write(new string(charBuffer, 0, charCount));
                     }
 
                     Interlocked.Exchange(ref _lastOutputTicks, DateTime.UtcNow.Ticks);
@@ -328,7 +336,7 @@ public sealed class ConPtySession : IAsyncDisposable
         }
         catch
         {
-            // The pump stops silently on unexpected stream errors; callers observe output via Snapshot().
+            // The pump stops silently on unexpected stream errors; callers observe output via RenderScreen().
         }
     }
 

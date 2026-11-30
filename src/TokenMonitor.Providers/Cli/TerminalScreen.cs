@@ -11,6 +11,69 @@ public sealed class TerminalScreen
     private int _savedCol;
     private string _pending = string.Empty;
 
+    private const int MaxPendingSequenceLength = 4096;
+
+    private enum DiscardKind
+    {
+        None,
+        Csi,
+        StringBel,
+        StringSt,
+    }
+
+    private DiscardKind _discard;
+    private bool _discardEsc;
+
+    private void BeginDiscard(string s, int i)
+    {
+        _discard = s[i + 1] switch
+        {
+            '[' => DiscardKind.Csi,
+            ']' => DiscardKind.StringBel,
+            _ => DiscardKind.StringSt,
+        };
+        _discardEsc = s[^1] == '\u001b';
+    }
+
+    private int SkipDiscarded(string text)
+    {
+        for (var k = 0; k < text.Length; k++)
+        {
+            var c = text[k];
+            if (_discard == DiscardKind.Csi)
+            {
+                if (c >= '@')
+                {
+                    _discard = DiscardKind.None;
+                    return k + 1;
+                }
+                continue;
+            }
+
+            if (_discardEsc)
+            {
+                _discardEsc = false;
+                if (c == '\\')
+                {
+                    _discard = DiscardKind.None;
+                    return k + 1;
+                }
+            }
+
+            if (c == '\u0007' && _discard == DiscardKind.StringBel)
+            {
+                _discard = DiscardKind.None;
+                _discardEsc = false;
+                return k + 1;
+            }
+
+            if (c == '\u001b')
+                _discardEsc = true;
+        }
+
+        return text.Length;
+    }
+
     public TerminalScreen(int columns = 120, int rows = 40)
     {
         _columns = columns;
@@ -23,7 +86,15 @@ public sealed class TerminalScreen
 
     public void Write(string text)
     {
-        var s = _pending + text;
+        var start = 0;
+        if (_discard != DiscardKind.None)
+        {
+            start = SkipDiscarded(text);
+            if (_discard != DiscardKind.None)
+                return;
+        }
+
+        var s = start == 0 ? _pending + text : text.Substring(start);
         _pending = string.Empty;
         var i = 0;
         while (i < s.Length)
@@ -34,7 +105,10 @@ public sealed class TerminalScreen
                 var consumed = ProcessEscape(s, i, out var needMore);
                 if (needMore)
                 {
-                    _pending = s.Substring(i);
+                    if (s.Length - i <= MaxPendingSequenceLength)
+                        _pending = s.Substring(i);
+                    else
+                        BeginDiscard(s, i);
                     return;
                 }
                 i += consumed;

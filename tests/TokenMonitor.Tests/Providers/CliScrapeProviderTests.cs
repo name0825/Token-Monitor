@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using TokenMonitor.Core;
 using TokenMonitor.Providers.Cli;
 using TokenMonitor.Tests.TestSupport;
@@ -43,6 +44,274 @@ public class CliScrapeProviderTests
         Assert.Contains(tempDirectory.Path, result.Message);
         Assert.Empty(session.Writes);
         Assert.True(session.Disposed);
+    }
+
+    [Fact]
+    public async Task GetUsageAsync_DoesNotSendEnter_WhenPromptAppearsAfterTypingCommand()
+    {
+        using var tempDirectory = new TempDirectory();
+        var session = new FakeCliSession(CodexNormalStartup, ReadCodexFixture())
+        {
+            TypedScreen = "Do you trust the files in this folder?\n1. Yes\n2. No",
+        };
+        var provider = new CliScrapeProvider(Tool.Codex, tempDirectory.Path, (_, _) => session, new FakeTimeProvider(DateTimeOffset.UtcNow));
+
+        var result = await provider.GetUsageAsync(CancellationToken.None);
+
+        Assert.False(result.IsSuccess);
+        Assert.Equal(UsageFailureKind.Unavailable, result.FailureKind);
+        Assert.StartsWith("codex 폴더 신뢰 필요", result.Message);
+        Assert.Equal(["/status"], session.Writes);
+        Assert.True(session.Disposed);
+    }
+
+    [Fact]
+    public async Task GetUsageAsync_DoesNotSendEnter_WhenTypedCommandNotShownAtPrompt()
+    {
+        using var tempDirectory = new TempDirectory();
+        var session = new FakeCliSession(CodexNormalStartup, ReadCodexFixture())
+        {
+            TypedScreen = "Some dialog without an input line\n/status mentioned in text",
+        };
+        var provider = new CliScrapeProvider(Tool.Codex, tempDirectory.Path, (_, _) => session, new FakeTimeProvider(DateTimeOffset.UtcNow));
+
+        var result = await provider.GetUsageAsync(CancellationToken.None);
+
+        Assert.False(result.IsSuccess);
+        Assert.Equal(UsageFailureKind.Unavailable, result.FailureKind);
+        Assert.Equal(["/status"], session.Writes);
+        Assert.True(session.Disposed);
+    }
+
+    [Fact]
+    public async Task GetUsageAsync_SendsEnter_WhenCommandShownInBoxedClaudePrompt()
+    {
+        using var tempDirectory = new TempDirectory();
+        var session = new FakeCliSession("claude startup", ReadClaudeFixture())
+        {
+            TypedScreen = "╭────╮\n│ > /usage                │\n╰────╯",
+        };
+        var provider = new CliScrapeProvider(Tool.Claude, tempDirectory.Path, (_, _) => session, new FakeTimeProvider(DateTimeOffset.UtcNow));
+
+        var result = await provider.GetUsageAsync(CancellationToken.None);
+
+        Assert.True(result.IsSuccess);
+        Assert.Equal(["/usage", "\r"], session.Writes);
+    }
+
+    [Fact]
+    public async Task GetUsageAsync_DoesNotSendEnter_WhenCodexTrustDialogShownWithTypedStatusLine()
+    {
+        using var tempDirectory = new TempDirectory();
+        var session = new FakeCliSession(CodexNormalStartup, ReadCodexFixture())
+        {
+            TypedScreen = "Do you trust the contents of this directory?\n\n1. Yes, continue\n2. No, quit\n\nPress enter to continue\n› /status",
+        };
+        var provider = new CliScrapeProvider(Tool.Codex, tempDirectory.Path, (_, _) => session, new FakeTimeProvider(DateTimeOffset.UtcNow));
+
+        var result = await provider.GetUsageAsync(CancellationToken.None);
+
+        Assert.False(result.IsSuccess);
+        Assert.DoesNotContain("\r", session.Writes);
+        Assert.Equal(["/status"], session.Writes);
+    }
+
+    [Fact]
+    public async Task GetUsageAsync_DoesNotSendEnter_WhenBypassPermissionsDialogShownWithTypedUsageLine()
+    {
+        using var tempDirectory = new TempDirectory();
+        var session = new FakeCliSession("claude startup", ReadClaudeFixture())
+        {
+            TypedScreen = "WARNING: Claude Code running in Bypass Permissions mode\n\n❯ 1. No, exit\n  2. Yes, I accept\n\n> /usage",
+        };
+        var provider = new CliScrapeProvider(Tool.Claude, tempDirectory.Path, (_, _) => session, new FakeTimeProvider(DateTimeOffset.UtcNow));
+
+        var result = await provider.GetUsageAsync(CancellationToken.None);
+
+        Assert.False(result.IsSuccess);
+        Assert.Equal(UsageFailureKind.Unavailable, result.FailureKind);
+        Assert.DoesNotContain("\r", session.Writes);
+    }
+
+    [Theory]
+    [InlineData("Apply changes? (y/n)\n> /usage")]
+    [InlineData("Press Enter to confirm\n> /usage")]
+    public async Task GetUsageAsync_DoesNotSendEnter_WhenConfirmationTextShown(string typedScreen)
+    {
+        using var tempDirectory = new TempDirectory();
+        var session = new FakeCliSession("claude startup", ReadClaudeFixture()) { TypedScreen = typedScreen };
+        var provider = new CliScrapeProvider(Tool.Claude, tempDirectory.Path, (_, _) => session, new FakeTimeProvider(DateTimeOffset.UtcNow));
+
+        var result = await provider.GetUsageAsync(CancellationToken.None);
+
+        Assert.False(result.IsSuccess);
+        Assert.DoesNotContain("\r", session.Writes);
+    }
+
+    [Fact]
+    public async Task GetUsageAsync_DoesNotSendEnter_WhenTypedCommandIsNotBottomMostLine()
+    {
+        using var tempDirectory = new TempDirectory();
+        var session = new FakeCliSession("claude startup", ReadClaudeFixture())
+        {
+            TypedScreen = "> /usage\nSomething else entirely",
+        };
+        var provider = new CliScrapeProvider(Tool.Claude, tempDirectory.Path, (_, _) => session, new FakeTimeProvider(DateTimeOffset.UtcNow));
+
+        var result = await provider.GetUsageAsync(CancellationToken.None);
+
+        Assert.False(result.IsSuccess);
+        Assert.DoesNotContain("\r", session.Writes);
+    }
+
+    [Theory]
+    [InlineData("claude-usage.screen.txt", "> /usage")]
+    [InlineData("codex-status-v0.157.1-120.screen.txt", "› /status")]
+    public async Task GetUsageAsync_SendsEnter_WhenTypedScreenIsRealFixtureWithComposerLine(string fixture, string composer)
+    {
+        using var tempDirectory = new TempDirectory();
+        var text = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", "cli", fixture));
+        var tool = composer.Contains("/usage") ? Tool.Claude : Tool.Codex;
+        var session = new FakeCliSession("startup", text) { TypedScreen = text.TrimEnd() + "\n" + composer };
+        var provider = new CliScrapeProvider(tool, tempDirectory.Path, (_, _) => session, new FakeTimeProvider(DateTimeOffset.UtcNow));
+
+        var result = await provider.GetUsageAsync(CancellationToken.None);
+
+        Assert.True(result.IsSuccess, result.Message);
+        Assert.Equal(2, session.Writes.Count);
+        Assert.Equal("\r", session.Writes[1]);
+    }
+
+    [Theory]
+    [InlineData("codex-typed.screen.txt", "claude-usage.screen.txt", true)]
+    [InlineData("claude-typed.screen.txt", "claude-usage.screen.txt", false)]
+    public async Task GetUsageAsync_SendsEnter_WhenTypedScreenIsRecordedRealScreen(string typedFixture, string finalFixture, bool isCodex)
+    {
+        using var tempDirectory = new TempDirectory();
+        var typed = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", "cli", typedFixture));
+        var final = isCodex ? ReadCodexFixture() : ReadClaudeFixture();
+        var session = new FakeCliSession("startup", final) { TypedScreen = typed };
+        var provider = new CliScrapeProvider(isCodex ? Tool.Codex : Tool.Claude, tempDirectory.Path, (_, _) => session, new FakeTimeProvider(DateTimeOffset.UtcNow));
+
+        var result = await provider.GetUsageAsync(CancellationToken.None);
+
+        Assert.True(result.IsSuccess, result.Message);
+        Assert.Equal([isCodex ? "/status" : "/usage", "\r"], session.Writes);
+    }
+
+    [Fact]
+    public async Task GetUsageAsync_SendsEnter_WhenFirstSuggestionRowIsDifferentCommand_BecauseBoxComposerShowsCommand()
+    {
+        using var tempDirectory = new TempDirectory();
+        var typed = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", "cli", "claude-typed.screen.txt"));
+        var replaced = Regex.Replace(typed, @"(?m)^  > /usage {2,}Show.*$", "  > /usage-credits   Configure usage credits");
+        Assert.NotEqual(typed, replaced);
+        var session = new FakeCliSession("startup", ReadClaudeFixture()) { TypedScreen = replaced };
+        var provider = new CliScrapeProvider(Tool.Claude, tempDirectory.Path, (_, _) => session, new FakeTimeProvider(DateTimeOffset.UtcNow));
+
+        var result = await provider.GetUsageAsync(CancellationToken.None);
+
+        Assert.True(result.IsSuccess, result.Message);
+        Assert.Equal(["/usage", "\r"], session.Writes);
+    }
+
+    [Fact]
+    public async Task GetUsageAsync_DoesNotSendEnter_WhenBoxComposerShowsDifferentText_EvenIfSuggestionRowMatches()
+    {
+        using var tempDirectory = new TempDirectory();
+        var typed = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", "cli", "claude-typed.screen.txt"));
+        var replaced = Regex.Replace(typed, @"(?m)^>\s/usage$", "> /usag");
+        Assert.NotEqual(typed, replaced);
+        var session = new FakeCliSession("startup", ReadClaudeFixture()) { TypedScreen = replaced };
+        var provider = new CliScrapeProvider(Tool.Claude, tempDirectory.Path, (_, _) => session, new FakeTimeProvider(DateTimeOffset.UtcNow));
+
+        var result = await provider.GetUsageAsync(CancellationToken.None);
+
+        Assert.False(result.IsSuccess);
+        Assert.Equal(["/usage"], session.Writes);
+    }
+
+    [Fact]
+    public async Task GetUsageAsync_DoesNotSendEnter_WhenBottomLineIsArbitraryTextAfterComposer()
+    {
+        using var tempDirectory = new TempDirectory();
+        var session = new FakeCliSession("startup", ReadCodexFixture())
+        {
+            TypedScreen = "› /status\n\nSomething unexpected happened here",
+        };
+        var provider = new CliScrapeProvider(Tool.Codex, tempDirectory.Path, (_, _) => session, new FakeTimeProvider(DateTimeOffset.UtcNow));
+
+        var result = await provider.GetUsageAsync(CancellationToken.None);
+
+        Assert.False(result.IsSuccess);
+        Assert.Equal(["/status"], session.Writes);
+    }
+
+    [Fact]
+    public async Task GetUsageAsync_WritesEscapeAndFails_WhenDialogAppearsAfterEnter()
+    {
+        using var tempDirectory = new TempDirectory();
+        var session = new FakeCliSession(CodexNormalStartup, "Do you trust the contents of this folder?\n1. Yes\n2. No");
+        var provider = new CliScrapeProvider(Tool.Codex, tempDirectory.Path, (_, _) => session, new FakeTimeProvider(DateTimeOffset.UtcNow));
+
+        var result = await provider.GetUsageAsync(CancellationToken.None);
+
+        Assert.False(result.IsSuccess);
+        Assert.Equal(UsageFailureKind.Unavailable, result.FailureKind);
+        Assert.StartsWith("codex 폴더 신뢰 필요", result.Message);
+        Assert.Equal(["/status", "\r", "\u001b"], session.Writes);
+        Assert.True(session.Disposed);
+    }
+
+    [Fact]
+    public async Task GetUsageAsync_WritesEscapeAndFails_WhenDialogAppearsDuringParseRetry()
+    {
+        using var tempDirectory = new TempDirectory();
+        var session = new SequenceCliSession("Loading usage...", "Do you trust the files in this folder?\n1. Yes\n2. No");
+        var provider = new CliScrapeProvider(Tool.Claude, tempDirectory.Path, (_, _) => session, new AutoAdvanceTimeProvider(DateTimeOffset.UtcNow));
+
+        var result = await provider.GetUsageAsync(CancellationToken.None);
+
+        Assert.False(result.IsSuccess);
+        Assert.StartsWith("claude 폴더 신뢰 필요", result.Message);
+        Assert.Equal(["/usage", "\r", "\u001b"], session.Writes);
+        Assert.True(session.Disposed);
+    }
+
+    [Fact]
+    public async Task GetUsageAsync_DoesNotLeaveBypassFlag_AfterCancelBypassThrottle()
+    {
+        using var tempDirectory = new TempDirectory();
+        var callCount = 0;
+        var timeProvider = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var provider = new CliScrapeProvider(Tool.Codex, tempDirectory.Path, (_, _) =>
+        {
+            callCount++;
+            return new FakeCliSession(CodexNormalStartup, ReadCodexFixture());
+        }, timeProvider);
+
+        await provider.GetUsageAsync(CancellationToken.None);
+        provider.BypassThrottleOnce();
+        provider.CancelBypassThrottle();
+        timeProvider.Now += TimeSpan.FromMinutes(5);
+        await provider.GetUsageAsync(CancellationToken.None);
+
+        Assert.Equal(1, callCount);
+    }
+
+    [Fact]
+    public async Task GetUsageAsync_BlockedWorkdirMessage_NeverSuggestsDeleting()
+    {
+        using var tempDirectory = new TempDirectory();
+        Directory.CreateDirectory(Path.Combine(tempDirectory.Path, ".git"));
+        var provider = new CliScrapeProvider(Tool.Claude, Path.Combine(tempDirectory.Path, "workdir"), (_, _) => new FakeCliSession(string.Empty, string.Empty), new FakeTimeProvider(DateTimeOffset.UtcNow));
+
+        var result = await provider.GetUsageAsync(CancellationToken.None);
+
+        Assert.False(result.IsSuccess);
+        Assert.Contains(".git", result.Message);
+        Assert.DoesNotContain("삭제", result.Message);
+        Assert.Contains("밖의 작업 디렉터리", result.Message);
     }
 
     [Fact]
@@ -393,12 +662,26 @@ public class CliScrapeProviderTests
 
         public Action<int>? OnRender { get; set; }
 
-        public Task WriteAsync(string text, CancellationToken cancellationToken) => Task.CompletedTask;
+        private string? _typed;
+
+        public List<string> Writes { get; } = new();
+
+        public Task WriteAsync(string text, CancellationToken cancellationToken)
+        {
+            Writes.Add(text);
+            _typed = text == "\r" ? null : text;
+            return Task.CompletedTask;
+        }
 
         public Task WaitForIdleAsync(TimeSpan quietPeriod, TimeSpan hardTimeout, CancellationToken cancellationToken) => Task.CompletedTask;
 
         public string RenderScreen()
         {
+            if (_typed is not null)
+            {
+                return $"claude startup\n> {_typed}";
+            }
+
             var call = _renderCalls++;
             OnRender?.Invoke(call);
             return call == 0 ? "claude startup" : _screens[Math.Min(call - 1, _screens.Length - 1)];

@@ -19,6 +19,24 @@ public sealed class CliScrapeProvider : IUsageProvider
         @"error|failed|failure|unable|couldn't|could not|rate.?limit|loading|timed out|try again",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
+    private static readonly Regex DialogPattern = new(
+        @"^\s*[❯›>]?\s*\d+\.\s|\(y/n\)|Enter to confirm",
+        RegexOptions.IgnoreCase | RegexOptions.Multiline | RegexOptions.CultureInvariant);
+
+    private static readonly Regex BorderOnlyPattern = new(@"^[\s─━│┃|╭╮╰╯┌┐└┘╌╍┄┅]*$", RegexOptions.CultureInvariant);
+
+    private static readonly Regex FooterHintPattern = new(
+        @"for shortcuts|esc to|enter to|ctrl\+|tab to|shift\+tab|context left|⏎|auto-accept|bypass permissions|plan mode|accept edits",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    private static readonly Regex StatusLinePattern = new(
+        @"^(?![\s│┃|]*[>›❯»]).* · .*(?:~[\\/]|[A-Za-z]:\\)",
+        RegexOptions.CultureInvariant);
+
+    private static readonly Regex SuggestionRowPattern = new(@"^[\s│┃|]*[>›❯»]?\s*/\S+\s{2,}[^\s│┃|]", RegexOptions.CultureInvariant);
+
+    private static readonly Regex RulePattern = new(@"^\s*─{10,}\s*$", RegexOptions.CultureInvariant);
+
     private static readonly string[] ProjectConfigEntries =
     [
         "CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", "AGENTS.override.md", ".claude", ".codex", ".agents", ".mcp.json",
@@ -56,6 +74,8 @@ public sealed class CliScrapeProvider : IUsageProvider
     public Tool Tool => _tool;
 
     public void BypassThrottleOnce() => _bypassThrottle = true;
+
+    public void CancelBypassThrottle() => _bypassThrottle = false;
 
     public async Task<UsageResult> GetUsageAsync(CancellationToken cancellationToken)
     {
@@ -101,6 +121,7 @@ public sealed class CliScrapeProvider : IUsageProvider
         "update prompt" => $"{executable} 업데이트 필요 — 터미널에서 {executable}를 실행해 업데이트하세요",
         "login prompt" => $"{executable} 로그인 필요 — 터미널에서 {executable}를 실행해 로그인하세요",
         "trust prompt" => $"{executable} 폴더 신뢰 필요 — {_workingDirectory}에서 {executable}를 실행해 승인하세요",
+        "dialog" => $"{executable} 확인 대화상자가 표시되어 있어 Enter를 보내지 않았습니다 — 터미널에서 {executable}를 실행해 처리하세요",
         _ => $"CLI 폴백 설정 필요: {promptIssue}",
     };
 
@@ -122,7 +143,7 @@ public sealed class CliScrapeProvider : IUsageProvider
         var configEntry = FindProjectConfigEntry(_workingDirectory);
         if (configEntry is not null)
         {
-            return UsageResult.Failure(UsageFailureKind.Unavailable, $"작업 디렉터리에 프로젝트 설정이 있어 CLI 폴백을 실행하지 않습니다: {configEntry} — 직접 확인 후 삭제하세요");
+            return UsageResult.Failure(UsageFailureKind.Unavailable, $"프로젝트/에이전트 설정이 감지되어 CLI 폴백을 실행하지 않습니다: {configEntry} — 저장소나 에이전트 설정 폴더 밖의 작업 디렉터리를 사용하세요");
         }
 
         var (executable, usageCommand) = _tool == Tool.Claude ? ("claude", "/usage") : ("codex", "/status");
@@ -157,10 +178,38 @@ public sealed class CliScrapeProvider : IUsageProvider
 
             await session.WriteAsync(usageCommand, timeoutCts.Token).ConfigureAwait(false);
             await session.WaitForIdleAsync(QuietPeriod, HardTimeout, timeoutCts.Token).ConfigureAwait(false);
+
+            var typedScreen = session.RenderScreen();
+            var typedPromptIssue = CliPromptDetector.Detect(typedScreen);
+            if (typedPromptIssue is not null)
+            {
+                return UsageResult.Failure(UsageFailureKind.Unavailable, DescribePromptIssue(typedPromptIssue, executable));
+            }
+
+            if (DialogPattern.IsMatch(typedScreen))
+            {
+                return UsageResult.Failure(UsageFailureKind.Unavailable, DescribePromptIssue("dialog", executable));
+            }
+
+            if (!ShowsTypedCommand(typedScreen, usageCommand))
+            {
+                return UsageResult.Failure(UsageFailureKind.Unavailable, $"{executable} 입력 줄에서 {usageCommand} 입력을 확인하지 못해 Enter를 보내지 않았습니다");
+            }
+
+            if (session.RenderScreen() != typedScreen)
+            {
+                return UsageResult.Failure(UsageFailureKind.Unavailable, $"{executable} 화면이 바뀌어 Enter를 보내지 않았습니다");
+            }
+
             await session.WriteAsync("\r", timeoutCts.Token).ConfigureAwait(false);
             await session.WaitForIdleAsync(QuietPeriod, HardTimeout, timeoutCts.Token).ConfigureAwait(false);
 
             var screen = session.RenderScreen();
+            if (await AbortOnDialogAsync(session, screen, executable, timeoutCts.Token).ConfigureAwait(false) is { } dialogFailure)
+            {
+                return dialogFailure;
+            }
+
             var result = ParseScreen(screen);
             if (result.IsSuccess)
             {
@@ -174,6 +223,11 @@ public sealed class CliScrapeProvider : IUsageProvider
                 {
                     await Task.Delay(ParseRetryInterval, _timeProvider, timeoutCts.Token).ConfigureAwait(false);
                     screen = session.RenderScreen();
+                    if (await AbortOnDialogAsync(session, screen, executable, timeoutCts.Token).ConfigureAwait(false) is { } retryDialogFailure)
+                    {
+                        return retryDialogFailure;
+                    }
+
                     result = ParseScreen(screen);
                 }
             }
@@ -192,6 +246,61 @@ public sealed class CliScrapeProvider : IUsageProvider
             await session.DisposeAsync().ConfigureAwait(false);
         }
     }
+
+    private async Task<UsageResult?> AbortOnDialogAsync(ICliSession session, string screen, string executable, CancellationToken cancellationToken)
+    {
+        var issue = CliPromptDetector.Detect(screen);
+        if (issue is null || issue == "update prompt")
+        {
+            return null;
+        }
+
+        try
+        {
+            await session.WriteAsync("\u001b", cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+        }
+
+        return UsageResult.Failure(UsageFailureKind.Unavailable, DescribePromptIssue(issue, executable));
+    }
+
+    private static bool ShowsTypedCommand(string screen, string command)
+    {
+        var pattern = @"^[\s│┃|]*[>›❯»]\s*" + Regex.Escape(command) + @"(\s|[│┃|]|$)";
+        var lines = screen.Split('\n');
+        for (var i = lines.Length - 1; i >= 2; i--)
+        {
+            if (RulePattern.IsMatch(lines[i].TrimEnd('\r')) &&
+                RulePattern.IsMatch(lines[i - 2].TrimEnd('\r')) &&
+                !string.IsNullOrWhiteSpace(lines[i - 1]) &&
+                !RulePattern.IsMatch(lines[i - 1].TrimEnd('\r')))
+            {
+                return Regex.IsMatch(lines[i - 1].TrimEnd('\r'), pattern, RegexOptions.CultureInvariant);
+            }
+        }
+
+        for (var i = lines.Length - 1; i >= 0; i--)
+        {
+            var line = lines[i].TrimEnd('\r');
+            if (IsSkippableBelowComposer(line))
+            {
+                continue;
+            }
+
+            return Regex.IsMatch(line, pattern, RegexOptions.CultureInvariant);
+        }
+
+        return false;
+    }
+
+    private static bool IsSkippableBelowComposer(string line) =>
+        string.IsNullOrWhiteSpace(line) ||
+        BorderOnlyPattern.IsMatch(line) ||
+        FooterHintPattern.IsMatch(line) ||
+        SuggestionRowPattern.IsMatch(line) ||
+        StatusLinePattern.IsMatch(line);
 
     private UsageResult ParseScreen(string screen)
     {

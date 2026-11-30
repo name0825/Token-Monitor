@@ -7,6 +7,9 @@ internal sealed class FakeCliSession : ICliSession
     private readonly string _startupScreen;
     private readonly string _finalScreen;
     private int _renderCalls;
+    private string? _typed;
+
+    public string? TypedScreen { get; set; }
 
     public FakeCliSession(string startupScreen, string finalScreen)
     {
@@ -30,6 +33,7 @@ internal sealed class FakeCliSession : ICliSession
         }
 
         Writes.Add(text);
+        _typed = text == "\r" ? null : text;
         return Task.CompletedTask;
     }
 
@@ -41,7 +45,15 @@ internal sealed class FakeCliSession : ICliSession
         }
     }
 
-    public string RenderScreen() => _renderCalls++ == 0 ? _startupScreen : _finalScreen;
+    public string RenderScreen()
+    {
+        if (_typed is not null)
+        {
+            return TypedScreen ?? $"{_startupScreen}\n› {_typed}";
+        }
+
+        return _renderCalls++ == 0 ? _startupScreen : _finalScreen;
+    }
 
     public ValueTask DisposeAsync()
     {
