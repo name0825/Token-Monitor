@@ -291,8 +291,8 @@ public class CliScrapeProviderTests
         }, timeProvider);
 
         await provider.GetUsageAsync(CancellationToken.None);
-        provider.BypassThrottleOnce();
-        provider.CancelBypassThrottle();
+        var token = provider.BypassThrottleOnce();
+        provider.CancelBypassThrottle(token);
         timeProvider.Now += TimeSpan.FromMinutes(5);
         await provider.GetUsageAsync(CancellationToken.None);
 
@@ -547,6 +547,55 @@ public class CliScrapeProviderTests
     }
 
     [Theory]
+    [InlineData("abc123XYZ456 failed", "abc123XYZ456")]
+    [InlineData("Zx9Qk failed", "Zx9Qk")]
+    [InlineData("failed token Ab%cd~Ef+gh", "Ab%cd~Ef")]
+    [InlineData("failed token abc%de~fg", "abc%de~fg")]
+    [InlineData("failed token Zx9", "Zx9")]
+    [InlineData("failed token qwertyuiopasdfghjklz", "qwertyuiop")]
+    [InlineData("failed token ab12 cd34", "ab12")]
+    [InlineData("failed token v2.1.285", "2.1.285")]
+    public async Task GetUsageAsync_ScreenHint_RedactsSecretFragments(string screen, string secret)
+    {
+        using var tempDirectory = new TempDirectory();
+        var session = new SequenceCliSession(screen);
+        var timeProvider = new AutoAdvanceTimeProvider(DateTimeOffset.UtcNow);
+        var provider = new CliScrapeProvider(Tool.Codex, tempDirectory.Path, (_, _) => session, timeProvider);
+
+        var result = await provider.GetUsageAsync(CancellationToken.None);
+
+        Assert.False(result.IsSuccess);
+        Assert.DoesNotContain(secret, result.Message);
+        Assert.Contains("[redacted]", result.Message);
+    }
+
+    [Fact]
+    public async Task GetUsageAsync_ScreenHint_CollapsesConsecutiveRedactions_AndKeepsSmallNumbers()
+    {
+        using var tempDirectory = new TempDirectory();
+        var session = new SequenceCliSession("Error 429: failed ab12 cd34 ef56 end");
+        var timeProvider = new AutoAdvanceTimeProvider(DateTimeOffset.UtcNow);
+        var provider = new CliScrapeProvider(Tool.Codex, tempDirectory.Path, (_, _) => session, timeProvider);
+
+        var result = await provider.GetUsageAsync(CancellationToken.None);
+
+        Assert.Contains("\"Error 429: failed [redacted] end\"", result.Message);
+    }
+
+    [Fact]
+    public async Task GetUsageAsync_ScreenHint_KeepsOrdinaryErrorTextReadable()
+    {
+        using var tempDirectory = new TempDirectory();
+        var session = new SequenceCliSession("Error: rate limit reached, Loading… failed, try again");
+        var timeProvider = new AutoAdvanceTimeProvider(DateTimeOffset.UtcNow);
+        var provider = new CliScrapeProvider(Tool.Codex, tempDirectory.Path, (_, _) => session, timeProvider);
+
+        var result = await provider.GetUsageAsync(CancellationToken.None);
+
+        Assert.Contains("Error: rate limit reached, Loading… failed, try again", result.Message);
+    }
+
+    [Theory]
     [InlineData("CLAUDE.md", false)]
     [InlineData("AGENTS.override.md", false)]
     [InlineData(".git", true)]
@@ -648,6 +697,139 @@ public class CliScrapeProviderTests
         Assert.True(session.Disposed);
     }
 
+    [Fact]
+    public async Task GetUsageAsync_KeepsRetrying_WhenClaudeScreenShowsOnlyFiveHourSection()
+    {
+        using var tempDirectory = new TempDirectory();
+        var session = new SequenceCliSession("Current session\n50% used\nResets 1am (Asia/Seoul)", ReadClaudeFixture());
+        var timeProvider = new AutoAdvanceTimeProvider(DateTimeOffset.UtcNow);
+        var provider = new CliScrapeProvider(Tool.Claude, tempDirectory.Path, (_, _) => session, timeProvider);
+
+        var result = await provider.GetUsageAsync(CancellationToken.None);
+
+        Assert.True(result.IsSuccess);
+        Assert.Equal(2, result.Snapshots!.Count);
+        Assert.Contains(result.Snapshots, s => s.Window == UsageWindow.Weekly);
+        Assert.Equal(1, timeProvider.DelayCount);
+    }
+
+    [Fact]
+    public async Task GetUsageAsync_ReturnsPartialSuccess_WhenClaudeWeeklySectionNeverAppears()
+    {
+        using var tempDirectory = new TempDirectory();
+        var session = new SequenceCliSession("Current session\n50% used\nResets 1am (Asia/Seoul)");
+        var timeProvider = new AutoAdvanceTimeProvider(DateTimeOffset.UtcNow);
+        var provider = new CliScrapeProvider(Tool.Claude, tempDirectory.Path, (_, _) => session, timeProvider);
+
+        var result = await provider.GetUsageAsync(CancellationToken.None);
+
+        Assert.True(result.IsSuccess);
+        var snapshot = Assert.Single(result.Snapshots!);
+        Assert.Equal(UsageWindow.FiveHour, snapshot.Window);
+        Assert.Equal(10, timeProvider.DelayCount);
+    }
+
+    [Fact]
+    public async Task BypassThrottle_RepeatedWithin30Seconds_IsConsumedButThrottleStillApplies()
+    {
+        using var tempDirectory = new TempDirectory();
+        var callCount = 0;
+        var timeProvider = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var provider = new CliScrapeProvider(Tool.Codex, tempDirectory.Path, (_, _) =>
+        {
+            callCount++;
+            return new FakeCliSession(CodexNormalStartup, ReadCodexFixture());
+        }, timeProvider);
+
+        await provider.GetUsageAsync(CancellationToken.None);
+        timeProvider.Now += TimeSpan.FromMinutes(1);
+        provider.BypassThrottleOnce();
+        await provider.GetUsageAsync(CancellationToken.None);
+        Assert.Equal(2, callCount);
+
+        timeProvider.Now += TimeSpan.FromSeconds(10);
+        provider.BypassThrottleOnce();
+        await provider.GetUsageAsync(CancellationToken.None);
+        Assert.Equal(2, callCount);
+
+        timeProvider.Now += TimeSpan.FromSeconds(5);
+        await provider.GetUsageAsync(CancellationToken.None);
+        Assert.Equal(2, callCount);
+
+        timeProvider.Now += TimeSpan.FromSeconds(30);
+        provider.BypassThrottleOnce();
+        await provider.GetUsageAsync(CancellationToken.None);
+        Assert.Equal(3, callCount);
+    }
+
+    [Fact]
+    public async Task GetUsageAsync_UsesShortenedRetryBudget_WhenPreviousSuccessWasTheSameSingleWindow()
+    {
+        using var tempDirectory = new TempDirectory();
+        var timeProvider = new AutoAdvanceTimeProvider(DateTimeOffset.UtcNow);
+        var provider = new CliScrapeProvider(Tool.Claude, tempDirectory.Path, (_, _) => new SequenceCliSession("Current session\n50% used\nResets 1am (Asia/Seoul)"), timeProvider);
+
+        var first = await provider.GetUsageAsync(CancellationToken.None);
+        Assert.Equal(10, timeProvider.DelayCount);
+
+        provider.BypassThrottleOnce();
+        var second = await provider.GetUsageAsync(CancellationToken.None);
+
+        Assert.True(first.IsSuccess);
+        Assert.True(second.IsSuccess);
+        Assert.NotSame(first, second);
+        Assert.Equal(UsageWindow.FiveHour, Assert.Single(second.Snapshots!).Window);
+        Assert.Equal(13, timeProvider.DelayCount);
+    }
+
+    [Fact]
+    public async Task GetUsageAsync_CompleteParse_ClearsSingleWindowMemory_SoNextPartialRetriesFully()
+    {
+        using var tempDirectory = new TempDirectory();
+        var timeProvider = new AutoAdvanceTimeProvider(DateTimeOffset.UtcNow);
+        var partial = "Current session\n50% used\nResets 1am (Asia/Seoul)";
+        var screens = new[] { partial, ReadClaudeFixture(), partial };
+        var run = 0;
+        var provider = new CliScrapeProvider(Tool.Claude, tempDirectory.Path, (_, _) => new SequenceCliSession(screens[run++]), timeProvider);
+
+        await provider.GetUsageAsync(CancellationToken.None);
+        Assert.Equal(10, timeProvider.DelayCount);
+
+        timeProvider.Advance(TimeSpan.FromMinutes(11));
+        var complete = await provider.GetUsageAsync(CancellationToken.None);
+        Assert.Equal(2, complete.Snapshots!.Count);
+        Assert.Equal(10, timeProvider.DelayCount);
+
+        timeProvider.Advance(TimeSpan.FromMinutes(11));
+        await provider.GetUsageAsync(CancellationToken.None);
+        Assert.Equal(20, timeProvider.DelayCount);
+    }
+
+    [Fact]
+    public async Task BypassThrottle_OverlappingManualRefreshes_FirstCancelDoesNotClearSecondRequest()
+    {
+        using var tempDirectory = new TempDirectory();
+        var callCount = 0;
+        var timeProvider = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var provider = new CliScrapeProvider(Tool.Codex, tempDirectory.Path, (_, _) =>
+        {
+            callCount++;
+            return new FakeCliSession(CodexNormalStartup, ReadCodexFixture());
+        }, timeProvider);
+
+        await provider.GetUsageAsync(CancellationToken.None);
+        var firstToken = provider.BypassThrottleOnce();
+        await provider.GetUsageAsync(CancellationToken.None);
+        var secondToken = provider.BypassThrottleOnce();
+        provider.CancelBypassThrottle(firstToken);
+        timeProvider.Now += TimeSpan.FromSeconds(31);
+        await provider.GetUsageAsync(CancellationToken.None);
+        provider.CancelBypassThrottle(secondToken);
+        await provider.GetUsageAsync(CancellationToken.None);
+
+        Assert.Equal(3, callCount);
+    }
+
     private sealed class SequenceCliSession : ICliSession
     {
         private readonly string[] _screens;
@@ -704,6 +886,8 @@ public class CliScrapeProviderTests
         }
 
         public int DelayCount { get; private set; }
+
+        public void Advance(TimeSpan amount) => _now += amount;
 
         public override DateTimeOffset GetUtcNow() => _now;
 

@@ -242,6 +242,124 @@ public class UsagePollerTests
     }
 
     [Fact]
+    public async Task UpdateInterval_DuringRateLimitBackoff_DoesNotPollImmediately()
+    {
+        var callCount = 0;
+        var provider = new FakeUsageProvider(Tool.Claude, ct =>
+        {
+            Interlocked.Increment(ref callCount);
+            return Task.FromResult(UsageResult.Failure(UsageFailureKind.RateLimited, "429"));
+        });
+        var options = new PollingOptions
+        {
+            Interval = TimeSpan.FromMinutes(1),
+            MinimumInterval = TimeSpan.FromMinutes(1),
+            InitialBackoff = TimeSpan.FromMinutes(30),
+            MaximumBackoff = TimeSpan.FromMinutes(30),
+        };
+        await using var poller = new UsagePoller(provider, options);
+
+        var firstPoll = new TaskCompletionSource<UsageResult>();
+        poller.Updated += (_, result) => firstPoll.TrySetResult(result);
+
+        poller.Start();
+        await firstPoll.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await Task.Delay(TimeSpan.FromMilliseconds(200));
+
+        poller.UpdateInterval(TimeSpan.FromMilliseconds(50));
+        await Task.Delay(TimeSpan.FromMilliseconds(400));
+
+        Assert.Equal(1, Volatile.Read(ref callCount));
+    }
+
+    [Fact]
+    public async Task StopThenStart_OldLoopPastGenerationCheck_DoesNotClobberNewLoopDelay()
+    {
+        using var releaseOldHandler = new ManualResetEventSlim();
+        var oldHandlerEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var eventCount = 0;
+        var provider = new FakeUsageProvider(Tool.Claude, ct => Task.FromResult(SuccessResult()));
+        await using var poller = new UsagePoller(provider, LongInterval());
+
+        var secondPoll = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var thirdPoll = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        poller.Updated += (_, _) =>
+        {
+            switch (Interlocked.Increment(ref eventCount))
+            {
+                case 1:
+                    oldHandlerEntered.TrySetResult();
+                    releaseOldHandler.Wait(TimeSpan.FromSeconds(10));
+                    break;
+                case 2:
+                    secondPoll.TrySetResult();
+                    break;
+                case 3:
+                    thirdPoll.TrySetResult();
+                    break;
+            }
+        };
+
+        poller.Start();
+        await oldHandlerEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        poller.Stop();
+        poller.Start();
+        releaseOldHandler.Set();
+
+        await secondPoll.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await Task.Delay(TimeSpan.FromMilliseconds(200));
+
+        poller.UpdateInterval(TimeSpan.FromMilliseconds(50));
+        await thirdPoll.Task.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
+    public async Task RefreshAsync_WhileLoopResultIsBeingPublished_DoesNotPublishOutOfOrder()
+    {
+        using var releaseLoopHandler = new ManualResetEventSlim();
+        var loopHandlerEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var loopResult = UsageResult.Failure(UsageFailureKind.Unavailable, "loop");
+        var refreshResult = SuccessResult();
+        var callCount = 0;
+        var provider = new FakeUsageProvider(Tool.Claude, ct =>
+            Task.FromResult(Interlocked.Increment(ref callCount) == 1 ? loopResult : refreshResult));
+        await using var poller = new UsagePoller(provider, LongInterval());
+
+        var raised = new List<UsageResult>();
+        poller.Updated += (_, result) =>
+        {
+            lock (raised)
+            {
+                raised.Add(result);
+            }
+
+            if (ReferenceEquals(result, loopResult))
+            {
+                loopHandlerEntered.TrySetResult();
+                releaseLoopHandler.Wait(TimeSpan.FromSeconds(10));
+            }
+        };
+
+        poller.Start();
+        await loopHandlerEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var refreshTask = poller.RefreshAsync();
+        await Task.Delay(TimeSpan.FromMilliseconds(300));
+
+        Assert.False(refreshTask.IsCompleted);
+        Assert.Same(loopResult, poller.Latest);
+
+        releaseLoopHandler.Set();
+        await refreshTask.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Same(refreshResult, poller.Latest);
+        lock (raised)
+        {
+            Assert.Equal([loopResult, refreshResult], raised);
+        }
+    }
+
+    [Fact]
     public void Stop_IsIdempotent()
     {
         var provider = new FakeUsageProvider(Tool.Claude, ct => Task.FromResult(SuccessResult()));

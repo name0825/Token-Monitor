@@ -96,6 +96,7 @@ public sealed class ConPtySession : IAsyncDisposable
         outputWriteSide.Dispose();
 
         var attributeList = IntPtr.Zero;
+        var attributeListInitialized = false;
         IntPtr processHandle = IntPtr.Zero;
         IntPtr threadHandle = IntPtr.Zero;
         IntPtr jobHandle = IntPtr.Zero;
@@ -117,6 +118,8 @@ public sealed class ConPtySession : IAsyncDisposable
             {
                 ThrowLastWin32Error("InitializeProcThreadAttributeList failed.");
             }
+
+            attributeListInitialized = true;
 
             if (!ConPtyNativeMethods.UpdateProcThreadAttribute(
                     attributeList,
@@ -212,7 +215,11 @@ public sealed class ConPtySession : IAsyncDisposable
 
             if (attributeList != IntPtr.Zero)
             {
-                ConPtyNativeMethods.DeleteProcThreadAttributeList(attributeList);
+                if (attributeListInitialized)
+                {
+                    ConPtyNativeMethods.DeleteProcThreadAttributeList(attributeList);
+                }
+
                 Marshal.FreeHGlobal(attributeList);
             }
 
@@ -293,7 +300,7 @@ public sealed class ConPtySession : IAsyncDisposable
     {
         var decoder = Encoding.UTF8.GetDecoder();
         var readBuffer = new byte[4096];
-        var charBuffer = new char[4096];
+        var charBuffer = new char[Encoding.UTF8.GetMaxCharCount(readBuffer.Length)];
 
         try
         {

@@ -150,7 +150,23 @@ public class ToolUsageViewModelTests
 
         Assert.Equal(0, vm.FiveHourPercent);
         Assert.Equal(UsageFormatting.FormatPercent(0), vm.FiveHourText);
-        Assert.Equal("—", vm.FiveHourReset);
+        Assert.Equal("리셋됨", vm.FiveHourReset);
+    }
+
+    [Fact]
+    public void StatusText_UsesOldestObservedAt_WhenWeeklyWindowIsStale()
+    {
+        var vm = new ToolUsageViewModel(Tool.Claude);
+        var now = DateTimeOffset.UtcNow;
+        var weeklyObservedAt = now.AddHours(-1);
+        vm.Apply(UsageResult.Success([
+            Snapshot(Tool.Claude, UsageWindow.FiveHour, 10, now.AddHours(2), weeklyObservedAt),
+            Snapshot(Tool.Claude, UsageWindow.Weekly, 30, now.AddDays(3), weeklyObservedAt),
+        ]), weeklyObservedAt);
+
+        vm.Apply(UsageResult.Success([Snapshot(Tool.Claude, UsageWindow.FiveHour, 12, now.AddHours(2), now)]), now);
+
+        Assert.Equal(UsageFormatting.FormatOrigin(UsageOrigin.Api) + " · " + UsageFormatting.FormatFreshness(weeklyObservedAt, now), vm.StatusText);
     }
 
     [Fact]

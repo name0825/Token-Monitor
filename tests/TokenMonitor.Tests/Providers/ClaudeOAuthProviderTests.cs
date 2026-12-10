@@ -79,6 +79,8 @@ public class ClaudeOAuthProviderTests
     [InlineData(HttpStatusCode.Forbidden, UsageFailureKind.Unauthorized)]
     [InlineData(HttpStatusCode.TooManyRequests, UsageFailureKind.RateLimited)]
     [InlineData(HttpStatusCode.InternalServerError, UsageFailureKind.Unavailable)]
+    [InlineData(HttpStatusCode.Found, UsageFailureKind.Unavailable)]
+    [InlineData(HttpStatusCode.MovedPermanently, UsageFailureKind.Unavailable)]
     public async Task GetUsageAsync_MapsHttpStatusCode_ToExpectedFailureKind(HttpStatusCode statusCode, UsageFailureKind expectedKind)
     {
         using var tempDir = new TempDirectory();

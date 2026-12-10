@@ -8,6 +8,7 @@ public sealed class SettingsStore
     private const double MinimumOpacity = 0.2;
     private const double MaximumOpacity = 1.0;
     private const int DefaultPollingIntervalSeconds = 180;
+    private const long MaximumFileBytes = 64 * 1024;
     private static readonly int[] AllowedPollingIntervalsSeconds = [3, 5, 10, 15, 30, 60, 180, 300, 600, 900, 1800];
 
     private static readonly JsonSerializerOptions SerializerOptions = new()
@@ -38,7 +39,32 @@ public sealed class SettingsStore
                 return new OverlaySettings();
             }
 
-            OverlaySettings? settings = JsonSerializer.Deserialize<OverlaySettings>(File.ReadAllText(Path), SerializerOptions);
+            string json;
+            using (var stream = new FileStream(Path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            {
+                if (stream.Length > MaximumFileBytes)
+                {
+                    return new OverlaySettings();
+                }
+
+                var buffer = new byte[MaximumFileBytes + 1];
+                var total = 0;
+                int read;
+                while (total < buffer.Length && (read = stream.Read(buffer, total, buffer.Length - total)) > 0)
+                {
+                    total += read;
+                }
+
+                if (total > MaximumFileBytes)
+                {
+                    return new OverlaySettings();
+                }
+
+                using var reader = new StreamReader(new MemoryStream(buffer, 0, total), System.Text.Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+                json = reader.ReadToEnd();
+            }
+
+            OverlaySettings? settings = JsonSerializer.Deserialize<OverlaySettings>(json, SerializerOptions);
             if (settings is null)
             {
                 return new OverlaySettings();

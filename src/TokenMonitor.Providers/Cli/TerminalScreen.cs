@@ -7,8 +7,10 @@ public sealed class TerminalScreen
     private readonly char[,] _grid;
     private int _row;
     private int _col;
+    private bool _wrapPending;
     private int _savedRow;
     private int _savedCol;
+    private bool _savedWrapPending;
     private string _pending = string.Empty;
 
     private const int MaxPendingSequenceLength = 4096;
@@ -42,6 +44,12 @@ public sealed class TerminalScreen
             var c = text[k];
             if (_discard == DiscardKind.Csi)
             {
+                if (c == '\u001b')
+                {
+                    _discard = DiscardKind.None;
+                    return k;
+                }
+
                 if (c >= '@')
                 {
                     _discard = DiscardKind.None;
@@ -144,14 +152,18 @@ public sealed class TerminalScreen
         {
             case '\r':
                 _col = 0;
+                _wrapPending = false;
                 return;
             case '\n':
+                _wrapPending = false;
                 LineFeed();
                 return;
             case '\b':
+                _wrapPending = false;
                 _col = Math.Max(0, _col - 1);
                 return;
             case '\t':
+                _wrapPending = false;
                 _col = Math.Min(_columns - 1, (_col / 8 + 1) * 8);
                 return;
         }
@@ -159,14 +171,37 @@ public sealed class TerminalScreen
         if (c < 0x20)
             return;
 
-        if (_col >= _columns)
+        if (_wrapPending)
         {
             _col = 0;
+            _wrapPending = false;
             LineFeed();
         }
 
         _grid[_row, _col] = c;
-        _col++;
+        if (_col == _columns - 1)
+            _wrapPending = true;
+        else
+            _col++;
+    }
+
+    private void ReverseIndex()
+    {
+        if (_row == 0)
+            ScrollDown(1);
+        else
+            _row--;
+    }
+
+    private void ResetScreen()
+    {
+        for (var r = 0; r < _rows; r++)
+            ClearRow(r);
+        _row = 0;
+        _col = 0;
+        _savedRow = 0;
+        _savedCol = 0;
+        _savedWrapPending = false;
     }
 
     private void LineFeed()
@@ -201,10 +236,29 @@ public sealed class TerminalScreen
             case '7':
                 _savedRow = _row;
                 _savedCol = _col;
+                _savedWrapPending = _wrapPending;
                 return 2;
             case '8':
                 _row = Clamp(_savedRow, 0, _rows - 1);
                 _col = Clamp(_savedCol, 0, _columns - 1);
+                _wrapPending = _savedWrapPending;
+                return 2;
+            case 'D':
+                _wrapPending = false;
+                LineFeed();
+                return 2;
+            case 'E':
+                _wrapPending = false;
+                _col = 0;
+                LineFeed();
+                return 2;
+            case 'M':
+                _wrapPending = false;
+                ReverseIndex();
+                return 2;
+            case 'c':
+                _wrapPending = false;
+                ResetScreen();
                 return 2;
             case '(':
             case ')':
@@ -228,8 +282,23 @@ public sealed class TerminalScreen
     {
         needMore = false;
         var j = i + 2;
+        var paramChars = new System.Text.StringBuilder();
+        List<char>? controls = null;
         while (j < s.Length && s[j] < '@')
+        {
+            var ch = s[j];
+            if (ch == '\u001b')
+            {
+                ExecuteControls(controls);
+                return j - i;
+            }
+
+            if (ch < ' ')
+                (controls ??= new List<char>()).Add(ch);
+            else
+                paramChars.Append(ch);
             j++;
+        }
 
         if (j >= s.Length)
         {
@@ -238,10 +307,20 @@ public sealed class TerminalScreen
         }
 
         var finalChar = s[j];
-        var paramsPart = s.Substring(i + 2, j - (i + 2)).Replace("?", string.Empty);
+        var paramsPart = paramChars.ToString().Replace("?", string.Empty);
         var paramsList = ParseParams(paramsPart);
+        ExecuteControls(controls);
         ApplyCsi(paramsList, finalChar);
         return j - i + 1;
+    }
+
+    private void ExecuteControls(List<char>? controls)
+    {
+        if (controls is null)
+            return;
+
+        foreach (var control in controls)
+            ProcessChar(control);
     }
 
     private int ProcessStringSequence(string s, int i, bool allowBel, out bool needMore)
@@ -354,7 +433,11 @@ public sealed class TerminalScreen
             case 'T':
                 ScrollDown(GetParam(paramsList, 0, 1));
                 break;
+            default:
+                return;
         }
+
+        _wrapPending = false;
     }
 
     private void ApplyEraseDisplay(int mode)

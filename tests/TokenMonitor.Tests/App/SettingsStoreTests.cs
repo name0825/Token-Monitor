@@ -39,6 +39,19 @@ public class SettingsStoreTests
     }
 
     [Fact]
+    public void Load_ReturnsDefaults_WhenFileExceedsSizeLimit()
+    {
+        using var temp = new TempDirectory();
+        var path = Path.Combine(temp.Path, "settings.json");
+        File.WriteAllText(path, "{\"left\": 12.5, \"pad\": \"" + new string('x', 70 * 1024) + "\"}");
+        var store = new SettingsStore(path);
+
+        var settings = store.Load();
+
+        Assert.Equal(new OverlaySettings(), settings);
+    }
+
+    [Fact]
     public void Load_ReturnsDefaults_WhenJsonIsCorrupted()
     {
         using var temp = new TempDirectory();
@@ -107,6 +120,23 @@ public class SettingsStoreTests
         var settings = store.Load();
 
         Assert.Equal(3, settings.PollingIntervalSeconds);
+    }
+
+    [Theory]
+    [InlineData(64 * 1024, true)]
+    [InlineData(64 * 1024 + 1, false)]
+    public void Load_UsesDefaults_WhenFileExceedsSizeLimit(int totalBytes, bool shouldParse)
+    {
+        using var temp = new TempDirectory();
+        var path = Path.Combine(temp.Path, "settings.json");
+        const string prefix = "{\"pollingIntervalSeconds\":900,\"pad\":\"";
+        const string suffix = "\"}";
+        File.WriteAllText(path, prefix + new string('a', totalBytes - prefix.Length - suffix.Length) + suffix);
+        var store = new SettingsStore(path);
+
+        var settings = store.Load();
+
+        Assert.Equal(shouldParse ? 900 : 180, settings.PollingIntervalSeconds);
     }
 
     [Fact]

@@ -27,10 +27,10 @@ public static class ClaudeUsageParser
                 return UsageResult.Failure(UsageFailureKind.InvalidData, "Root element is not an object");
             }
 
+            var snapshotsByWindow = new Dictionary<UsageWindow, UsageSnapshot>();
+
             if (root.TryGetProperty("limits", out var limits) && limits.ValueKind == JsonValueKind.Array)
             {
-                var snapshotsByWindow = new Dictionary<UsageWindow, UsageSnapshot>();
-
                 foreach (var limit in limits.EnumerateArray())
                 {
                     if (limit.ValueKind != JsonValueKind.Object)
@@ -65,36 +65,31 @@ public static class ClaudeUsageParser
 
                     snapshotsByWindow[window.Value] = new UsageSnapshot(Tool.Claude, window.Value, percent, resetsAt, observedAt, UsageOrigin.Api);
                 }
-
-                if (snapshotsByWindow.Count > 0)
-                {
-                    return UsageResult.Success(snapshotsByWindow.Values.ToList());
-                }
             }
 
-            var fallbackSnapshotsByWindow = new Dictionary<UsageWindow, UsageSnapshot>();
-
-            if (root.TryGetProperty("five_hour", out var fiveHour) && fiveHour.ValueKind == JsonValueKind.Object)
+            if (!snapshotsByWindow.ContainsKey(UsageWindow.FiveHour)
+                && root.TryGetProperty("five_hour", out var fiveHour) && fiveHour.ValueKind == JsonValueKind.Object)
             {
                 var snapshot = BuildSnapshot(fiveHour, UsageWindow.FiveHour, observedAt);
                 if (snapshot is not null)
                 {
-                    fallbackSnapshotsByWindow[UsageWindow.FiveHour] = snapshot;
+                    snapshotsByWindow[UsageWindow.FiveHour] = snapshot;
                 }
             }
 
-            if (root.TryGetProperty("seven_day", out var sevenDay) && sevenDay.ValueKind == JsonValueKind.Object)
+            if (!snapshotsByWindow.ContainsKey(UsageWindow.Weekly)
+                && root.TryGetProperty("seven_day", out var sevenDay) && sevenDay.ValueKind == JsonValueKind.Object)
             {
                 var snapshot = BuildSnapshot(sevenDay, UsageWindow.Weekly, observedAt);
                 if (snapshot is not null)
                 {
-                    fallbackSnapshotsByWindow[UsageWindow.Weekly] = snapshot;
+                    snapshotsByWindow[UsageWindow.Weekly] = snapshot;
                 }
             }
 
-            if (fallbackSnapshotsByWindow.Count > 0)
+            if (snapshotsByWindow.Count > 0)
             {
-                return UsageResult.Success(fallbackSnapshotsByWindow.Values.ToList());
+                return UsageResult.Success(snapshotsByWindow.Values.ToList());
             }
 
             return UsageResult.Failure(UsageFailureKind.InvalidData, "No usable usage data found");

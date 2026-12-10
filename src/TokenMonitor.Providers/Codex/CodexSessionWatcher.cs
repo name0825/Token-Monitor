@@ -1,3 +1,5 @@
+using System.Diagnostics;
+
 namespace TokenMonitor.Providers.Codex;
 
 public sealed class CodexSessionWatcher : IDisposable
@@ -5,13 +7,19 @@ public sealed class CodexSessionWatcher : IDisposable
     private static readonly TimeSpan RetryInterval = TimeSpan.FromSeconds(1);
     private readonly string _sessionsDirectory;
     private readonly TimeSpan _debounce;
+    private readonly TimeSpan _maxWait;
     private readonly object _gate = new();
+    private long? _burstStart;
     private FileSystemWatcher? _watcher;
     private Timer? _timer;
     private Timer? _retryTimer;
     private bool _disposed;
 
-    public CodexSessionWatcher(string sessionsDirectory, TimeSpan debounce)
+    public CodexSessionWatcher(string sessionsDirectory, TimeSpan debounce) : this(sessionsDirectory, debounce, TimeSpan.FromSeconds(10))
+    {
+    }
+
+    internal CodexSessionWatcher(string sessionsDirectory, TimeSpan debounce, TimeSpan maxWait)
     {
         if (string.IsNullOrWhiteSpace(sessionsDirectory))
         {
@@ -25,6 +33,7 @@ public sealed class CodexSessionWatcher : IDisposable
 
         _sessionsDirectory = sessionsDirectory;
         _debounce = debounce;
+        _maxWait = maxWait;
     }
 
     public CodexSessionWatcher(string sessionsDirectory) : this(sessionsDirectory, TimeSpan.FromSeconds(2))
@@ -183,12 +192,26 @@ public sealed class CodexSessionWatcher : IDisposable
 
         lock (_gate)
         {
-            _timer?.Change(_debounce, Timeout.InfiniteTimeSpan);
+            var now = Stopwatch.GetTimestamp();
+            var remaining = _burstStart is null ? TimeSpan.Zero : _maxWait - Stopwatch.GetElapsedTime(_burstStart.Value, now);
+            if (remaining <= TimeSpan.Zero)
+            {
+                _burstStart = now;
+                remaining = _maxWait;
+            }
+
+            var delay = remaining < _debounce ? remaining : _debounce;
+            _timer?.Change(delay < TimeSpan.Zero ? TimeSpan.Zero : delay, Timeout.InfiniteTimeSpan);
         }
     }
 
     private void OnTimer(object? state)
     {
+        lock (_gate)
+        {
+            _burstStart = null;
+        }
+
         RaiseChanged();
     }
 

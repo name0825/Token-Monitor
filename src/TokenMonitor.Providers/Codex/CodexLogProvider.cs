@@ -24,7 +24,7 @@ public sealed class CodexLogProvider : IUsageProvider
         List<string> files;
         try
         {
-            files = Directory.EnumerateFiles(_sessionsDirectory, "rollout-*.jsonl", SearchOption.AllDirectories)
+            files = Directory.EnumerateFiles(_sessionsDirectory, "rollout-*.jsonl", new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true, AttributesToSkip = 0, MatchType = MatchType.Win32 })
                 .OrderByDescending(GetLastWriteTimeUtcSafe)
                 .ThenByDescending(path => path, StringComparer.Ordinal)
                 .ToList();

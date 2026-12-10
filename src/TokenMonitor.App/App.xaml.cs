@@ -36,6 +36,7 @@ public partial class App : Application
     private Mutex? _singleInstanceMutex;
     private int _codexRefreshing;
     private int _codexRefreshPending;
+    private readonly System.Collections.Concurrent.ConcurrentQueue<long> _codexBypassTokens = new();
     private readonly object _refreshTasksLock = new();
     private readonly HashSet<Task> _refreshTasks = new();
 
@@ -57,7 +58,7 @@ public partial class App : Application
 
         _settings = _settingsStore.Load();
 
-        _httpClient = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
+        _httpClient = new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(30) };
 
         string sessionsDirectory = CodexLogProvider.ResolveDefaultSessionsDirectory();
         PollingOptions options = new()
@@ -241,6 +242,12 @@ public partial class App : Application
         {
             Interlocked.Exchange(ref _codexRefreshPending, 0);
 
+            var bypassTokens = new List<long>();
+            while (_codexBypassTokens.TryDequeue(out var bypassToken))
+            {
+                bypassTokens.Add(bypassToken);
+            }
+
             try
             {
                 if (_codexPoller is not null)
@@ -250,6 +257,13 @@ public partial class App : Application
             }
             catch (Exception)
             {
+            }
+            finally
+            {
+                foreach (var bypassToken in bypassTokens)
+                {
+                    _codexCli?.CancelBypassThrottle(bypassToken);
+                }
             }
 
             if (Volatile.Read(ref _codexRefreshPending) != 0)
@@ -262,7 +276,6 @@ public partial class App : Application
             if (Volatile.Read(ref _codexRefreshPending) == 0 ||
                 Interlocked.CompareExchange(ref _codexRefreshing, 1, 0) != 0)
             {
-                _codexCli?.CancelBypassThrottle();
                 return;
             }
         }
@@ -480,18 +493,22 @@ public partial class App : Application
     {
         if (_settings.ShowClaude)
         {
-            _claudeCli?.BypassThrottleOnce();
-            TrackRefreshTask(RefreshClaudeManuallyAsync());
+            var claudeToken = _claudeCli?.BypassThrottleOnce();
+            TrackRefreshTask(RefreshClaudeManuallyAsync(claudeToken));
         }
 
         if (_settings.ShowCodex)
         {
-            _codexCli?.BypassThrottleOnce();
+            if (_codexPoller is not null && _codexCli?.BypassThrottleOnce() is { } codexToken)
+            {
+                _codexBypassTokens.Enqueue(codexToken);
+            }
+
             OnCodexSessionsChanged(this, EventArgs.Empty);
         }
     }
 
-    private async Task RefreshClaudeManuallyAsync()
+    private async Task RefreshClaudeManuallyAsync(long? bypassToken)
     {
         try
         {
@@ -499,7 +516,10 @@ public partial class App : Application
         }
         finally
         {
-            _claudeCli?.CancelBypassThrottle();
+            if (bypassToken is { } token)
+            {
+                _claudeCli?.CancelBypassThrottle(token);
+            }
         }
     }
 

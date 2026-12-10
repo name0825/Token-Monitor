@@ -1,3 +1,4 @@
+using System.Reflection;
 using TokenMonitor.Providers.Codex;
 using TokenMonitor.Tests.TestSupport;
 
@@ -5,6 +6,68 @@ namespace TokenMonitor.Tests.Providers;
 
 public class CodexSessionWatcherTests
 {
+    [Fact]
+    public async Task Changed_FiresWithinMaxWait_WhenEventsKeepArriving()
+    {
+        using var tempDir = new TempDirectory();
+        using var watcher = new CodexSessionWatcher(tempDir.Path, TimeSpan.FromSeconds(5), TimeSpan.FromMilliseconds(600));
+        var tcs = new TaskCompletionSource();
+        watcher.Changed += (_, _) => tcs.TrySetResult();
+        watcher.Start();
+
+        var path = Path.Combine(tempDir.Path, "rollout-busy.jsonl");
+        var writing = true;
+        var writer = Task.Run(async () =>
+        {
+            while (Volatile.Read(ref writing))
+            {
+                File.AppendAllText(path, "{}\n");
+                await Task.Delay(50);
+            }
+        });
+
+        var completed = await Task.WhenAny(tcs.Task, Task.Delay(TimeSpan.FromSeconds(4)));
+        Volatile.Write(ref writing, false);
+        await writer;
+
+        Assert.Same(tcs.Task, completed);
+    }
+
+    [Fact]
+    public void Event_ArrivingAfterBurstIsDue_StartsNewDebouncedBurst()
+    {
+        using var tempDir = new TempDirectory();
+        using var watcher = new CodexSessionWatcher(tempDir.Path, TimeSpan.FromMilliseconds(300), TimeSpan.FromMilliseconds(500));
+        var raises = 0;
+        watcher.Changed += (_, _) => Interlocked.Increment(ref raises);
+        watcher.Start();
+        var original = watcher.CurrentWatcher!;
+        var gate = typeof(CodexSessionWatcher).GetField("_gate", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(watcher)!;
+
+        Monitor.Enter(gate);
+        try
+        {
+            watcher.OnError(original, new ErrorEventArgs(new InternalBufferOverflowException()));
+            Thread.Sleep(600);
+            watcher.OnError(original, new ErrorEventArgs(new InternalBufferOverflowException()));
+        }
+        finally
+        {
+            Monitor.Exit(gate);
+        }
+
+        Thread.Sleep(100);
+        Assert.Equal(1, Volatile.Read(ref raises));
+
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (Volatile.Read(ref raises) < 2 && DateTime.UtcNow < deadline)
+        {
+            Thread.Sleep(20);
+        }
+
+        Assert.Equal(2, Volatile.Read(ref raises));
+    }
+
     [Fact]
     public async Task Start_ActivatesAndRaisesChanged_WhenDirectoryIsCreatedLater()
     {

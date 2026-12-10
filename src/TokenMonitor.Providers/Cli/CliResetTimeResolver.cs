@@ -4,6 +4,8 @@ namespace TokenMonitor.Providers.Cli;
 
 internal static class CliResetTimeResolver
 {
+    private static readonly TimeSpan PastTolerance = TimeSpan.FromMinutes(5);
+
     public static DateTimeOffset? ResolveNextOccurrence(DateTimeOffset observedAt, TimeZoneInfo zone, int hour, int minute, int? month, int? day)
     {
         try
@@ -26,6 +28,11 @@ internal static class CliResetTimeResolver
             var instant = EarliestInstantAfter(candidate, zone, observedAt);
             if (instant is null)
             {
+                if (LatestInstantWithin(candidate, zone, observedAt, PastTolerance) is { } justPassed)
+                {
+                    return justPassed;
+                }
+
                 candidate = yearly ? candidate.AddYears(1) : candidate.AddDays(1);
                 instant = EarliestInstantAfter(candidate, zone, DateTimeOffset.MinValue)
                     ?? throw new ArgumentOutOfRangeException(nameof(observedAt));
@@ -37,6 +44,25 @@ internal static class CliResetTimeResolver
         {
             return null;
         }
+    }
+
+    private static DateTimeOffset? LatestInstantWithin(DateTime local, TimeZoneInfo zone, DateTimeOffset observedAt, TimeSpan tolerance)
+    {
+        var offsets = zone.IsAmbiguousTime(local)
+            ? zone.GetAmbiguousTimeOffsets(local)
+            : new[] { zone.GetUtcOffset(local) };
+
+        DateTimeOffset? best = null;
+        foreach (var offset in offsets)
+        {
+            var instant = new DateTimeOffset(local, offset);
+            if (instant <= observedAt && observedAt - instant <= tolerance && (best is null || instant > best))
+            {
+                best = instant;
+            }
+        }
+
+        return best;
     }
 
     private static DateTimeOffset? EarliestInstantAfter(DateTime local, TimeZoneInfo zone, DateTimeOffset after)

@@ -9,6 +9,37 @@ public class ClaudeUsageParserTests
         File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", "claude", "usage-response.json"));
 
     [Fact]
+    public void Parse_FillsWeeklyFromSevenDay_WhenLimitsHasOnlySession()
+    {
+        const string json = """
+            {"limits":[{"kind":"session","percent":10,"resets_at":"2026-01-01T05:00:00Z"},{"kind":"weekly_all","percent":null}],
+             "five_hour":{"utilization":99},"seven_day":{"utilization":42,"resets_at":"2026-01-07T00:00:00Z"}}
+            """;
+
+        var result = ClaudeUsageParser.Parse(json, DateTimeOffset.UnixEpoch);
+
+        Assert.True(result.IsSuccess);
+        Assert.Equal(2, result.Snapshots.Count);
+        Assert.Equal(10, result.Snapshots.Single(s => s.Window == UsageWindow.FiveHour).UsedPercent);
+        Assert.Equal(42, result.Snapshots.Single(s => s.Window == UsageWindow.Weekly).UsedPercent);
+    }
+
+    [Fact]
+    public void Parse_FillsFiveHourFromFiveHour_WhenLimitsHasOnlyWeekly()
+    {
+        const string json = """
+            {"limits":[{"kind":"weekly_all","percent":30}],"five_hour":{"utilization":5},"seven_day":{"utilization":99}}
+            """;
+
+        var result = ClaudeUsageParser.Parse(json, DateTimeOffset.UnixEpoch);
+
+        Assert.True(result.IsSuccess);
+        Assert.Equal(2, result.Snapshots.Count);
+        Assert.Equal(5, result.Snapshots.Single(s => s.Window == UsageWindow.FiveHour).UsedPercent);
+        Assert.Equal(30, result.Snapshots.Single(s => s.Window == UsageWindow.Weekly).UsedPercent);
+    }
+
+    [Fact]
     public void Parse_UsesLimitsArray_WhenPresent()
     {
         var result = ClaudeUsageParser.Parse(ReadFixture(), DateTimeOffset.UtcNow);

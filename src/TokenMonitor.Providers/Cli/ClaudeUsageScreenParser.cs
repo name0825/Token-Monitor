@@ -33,7 +33,7 @@ public static class ClaudeUsageScreenParser
         TimeZoneInfo zone,
         List<UsageSnapshot> snapshots)
     {
-        var titleIndex = Array.FindIndex(lines, line => line.Trim().Equals(title, StringComparison.Ordinal));
+        var titleIndex = Array.FindLastIndex(lines, line => line.Trim().Equals(title, StringComparison.Ordinal));
         if (titleIndex < 0)
         {
             return;

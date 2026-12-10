@@ -26,6 +26,36 @@ public class CliResetTimeResolverTests
         Assert.Equal(new DateTimeOffset(2026, 3, 15, 9, 0, 0, TimeSpan.Zero), result);
     }
 
+    [Fact]
+    public void TimeOnly_JustPassedWithinTolerance_ReturnsPastInstant()
+    {
+        var observedAt = new DateTimeOffset(2026, 3, 15, 9, 2, 0, TimeSpan.Zero);
+
+        var result = CliResetTimeResolver.ResolveNextOccurrence(observedAt, Utc, hour: 9, minute: 0, month: null, day: null);
+
+        Assert.Equal(new DateTimeOffset(2026, 3, 15, 9, 0, 0, TimeSpan.Zero), result);
+    }
+
+    [Fact]
+    public void ExplicitMonthDay_JustPassedWithinTolerance_ReturnsPastInstant()
+    {
+        var observedAt = new DateTimeOffset(2026, 3, 15, 9, 5, 0, TimeSpan.Zero);
+
+        var result = CliResetTimeResolver.ResolveNextOccurrence(observedAt, Utc, hour: 9, minute: 0, month: 3, day: 15);
+
+        Assert.Equal(new DateTimeOffset(2026, 3, 15, 9, 0, 0, TimeSpan.Zero), result);
+    }
+
+    [Fact]
+    public void TimeOnly_PassedBeyondTolerance_RollsToNextDay()
+    {
+        var observedAt = new DateTimeOffset(2026, 3, 15, 9, 6, 0, TimeSpan.Zero);
+
+        var result = CliResetTimeResolver.ResolveNextOccurrence(observedAt, Utc, hour: 9, minute: 0, month: null, day: null);
+
+        Assert.Equal(new DateTimeOffset(2026, 3, 16, 9, 0, 0, TimeSpan.Zero), result);
+    }
+
     private static readonly TimeZoneInfo DstZone = CreateDstZone();
 
     private static TimeZoneInfo CreateDstZone()

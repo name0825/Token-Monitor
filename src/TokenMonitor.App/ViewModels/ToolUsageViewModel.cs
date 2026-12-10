@@ -169,8 +169,18 @@ public sealed class ToolUsageViewModel : INotifyPropertyChanged
             if (latest is { } newest)
             {
                 _origin = newest.Origin;
-                _observedAt = newest.ObservedAt;
             }
+
+            DateTimeOffset? oldestObservedAt = null;
+            foreach (UsageSnapshot shown in new[] { _fiveHour, _weekly })
+            {
+                if (shown is not null && (oldestObservedAt is null || shown.ObservedAt < oldestObservedAt))
+                {
+                    oldestObservedAt = shown.ObservedAt;
+                }
+            }
+
+            _observedAt = oldestObservedAt;
         }
         else
         {
@@ -211,7 +221,7 @@ public sealed class ToolUsageViewModel : INotifyPropertyChanged
         UsageSnapshot current = snapshot.AsOf(now);
         percent = Math.Clamp(current.UsedPercent, 0, 100);
         text = UsageFormatting.FormatPercent(current.UsedPercent);
-        reset = UsageFormatting.FormatRemaining(current.ResetsAt, now);
+        reset = UsageFormatting.FormatRemaining(snapshot.ResetsAt, now);
     }
 
     private string DescribeFailure(UsageResult result)

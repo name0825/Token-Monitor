@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.RegularExpressions;
 using TokenMonitor.Core;
 
@@ -13,6 +14,7 @@ public sealed class CliScrapeProvider : IUsageProvider
     private static readonly TimeSpan QuietPeriod = TimeSpan.FromMilliseconds(750);
     private static readonly TimeSpan ParseRetryInterval = TimeSpan.FromMilliseconds(500);
     private static readonly TimeSpan ParseRetryWindow = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan KnownPartialRetryWindow = TimeSpan.FromMilliseconds(1500);
     private const int HintMaxLength = 80;
 
     private static readonly Regex HintPattern = new(
@@ -44,9 +46,13 @@ public sealed class CliScrapeProvider : IUsageProvider
 
     private static readonly string[] ParentConfigFiles = ["CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", "AGENTS.override.md"];
 
-    private static readonly Regex TokenPattern = new(
-        @"sk-ant-\S+|[A-Za-z0-9_\-./+=]{20,}",
-        RegexOptions.CultureInvariant);
+    private const string RedactedMarker = "[redacted]";
+    private const int HintWordMaxLength = 15;
+    private static readonly TimeSpan BypassMinimumSpacing = TimeSpan.FromSeconds(30);
+
+    private static readonly Regex HintSeparatorPattern = new(@"[\s​-‍⁠﻿]+", RegexOptions.CultureInvariant);
+
+    private static readonly char[] HintPunctuation = ['.', ',', ':', ';', '!', '?', '\'', '"', '(', ')', '…', '-'];
 
     private readonly Tool _tool;
     private readonly string _workingDirectory;
@@ -56,7 +62,11 @@ public sealed class CliScrapeProvider : IUsageProvider
 
     private DateTimeOffset? _lastRunAt;
     private UsageResult? _lastResult;
-    private volatile bool _bypassThrottle;
+    private readonly object _bypassGate = new();
+    private readonly HashSet<long> _pendingBypassTokens = new();
+    private long _lastBypassToken;
+    private DateTimeOffset? _lastBypassHonoredAt;
+    private UsageWindow? _lastSingleWindow;
 
     public CliScrapeProvider(Tool tool, string workingDirectory, CliSessionFactory sessionFactory, TimeProvider timeProvider)
     {
@@ -73,9 +83,37 @@ public sealed class CliScrapeProvider : IUsageProvider
 
     public Tool Tool => _tool;
 
-    public void BypassThrottleOnce() => _bypassThrottle = true;
+    public long BypassThrottleOnce()
+    {
+        lock (_bypassGate)
+        {
+            var token = ++_lastBypassToken;
+            _pendingBypassTokens.Add(token);
+            return token;
+        }
+    }
 
-    public void CancelBypassThrottle() => _bypassThrottle = false;
+    public void CancelBypassThrottle(long token)
+    {
+        lock (_bypassGate)
+        {
+            _pendingBypassTokens.Remove(token);
+        }
+    }
+
+    private bool ConsumeBypass()
+    {
+        lock (_bypassGate)
+        {
+            if (_pendingBypassTokens.Count == 0)
+            {
+                return false;
+            }
+
+            _pendingBypassTokens.Clear();
+            return true;
+        }
+    }
 
     public async Task<UsageResult> GetUsageAsync(CancellationToken cancellationToken)
     {
@@ -83,16 +121,20 @@ public sealed class CliScrapeProvider : IUsageProvider
         try
         {
             var now = _timeProvider.GetUtcNow();
-            var bypass = _bypassThrottle;
-            _bypassThrottle = false;
-            if (!bypass && _lastRunAt is { } lastRunAt && _lastResult is { } lastResult)
+            var bypass = ConsumeBypass();
+            if (_lastRunAt is { } lastRunAt && _lastResult is { } lastResult)
             {
                 // Self-imposed throttle, mirrors how the real APIs would rate-limit repeated requests.
                 // A failed attempt gets a shorter cooldown so transient issues (e.g. expired token, update prompt) can recover sooner.
                 var throttleInterval = lastResult.IsSuccess ? MinimumInterval : RetryAfterFailureInterval;
                 if (now - lastRunAt < throttleInterval)
                 {
-                    return lastResult;
+                    if (!bypass || (_lastBypassHonoredAt is { } honoredAt && now - honoredAt < BypassMinimumSpacing))
+                    {
+                        return lastResult;
+                    }
+
+                    _lastBypassHonoredAt = now;
                 }
             }
 
@@ -108,6 +150,11 @@ public sealed class CliScrapeProvider : IUsageProvider
 
             _lastRunAt = _timeProvider.GetUtcNow();
             _lastResult = result;
+            if (result.IsSuccess && _tool == Tool.Claude)
+            {
+                _lastSingleWindow = result.Snapshots!.Count == 1 ? result.Snapshots[0].Window : null;
+            }
+
             return result;
         }
         finally
@@ -211,15 +258,17 @@ public sealed class CliScrapeProvider : IUsageProvider
             }
 
             var result = ParseScreen(screen);
-            if (result.IsSuccess)
+            if (IsComplete(result))
             {
                 return result;
             }
 
-            var retryDeadline = _timeProvider.GetUtcNow() + ParseRetryWindow;
+            var best = result.IsSuccess ? result : null;
+            var retryStart = _timeProvider.GetUtcNow();
+            var retryDeadline = retryStart + (IsKnownPartial(result) ? KnownPartialRetryWindow : ParseRetryWindow);
             try
             {
-                while (!result.IsSuccess && _timeProvider.GetUtcNow() < retryDeadline)
+                while (!IsComplete(result) && _timeProvider.GetUtcNow() < retryDeadline)
                 {
                     await Task.Delay(ParseRetryInterval, _timeProvider, timeoutCts.Token).ConfigureAwait(false);
                     screen = session.RenderScreen();
@@ -229,13 +278,27 @@ public sealed class CliScrapeProvider : IUsageProvider
                     }
 
                     result = ParseScreen(screen);
+                    if (result.IsSuccess && (best is null || result.Snapshots!.Count >= best.Snapshots!.Count))
+                    {
+                        best = result;
+                    }
+
+                    if (IsKnownPartial(result) && retryStart + KnownPartialRetryWindow < retryDeadline)
+                    {
+                        retryDeadline = retryStart + KnownPartialRetryWindow;
+                    }
                 }
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
             }
 
-            return result.IsSuccess ? result : AppendScreenHint(result, screen);
+            if (IsComplete(result))
+            {
+                return result;
+            }
+
+            return best ?? AppendScreenHint(result, screen);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -301,6 +364,17 @@ public sealed class CliScrapeProvider : IUsageProvider
         FooterHintPattern.IsMatch(line) ||
         SuggestionRowPattern.IsMatch(line) ||
         StatusLinePattern.IsMatch(line);
+
+    private bool IsComplete(UsageResult result) =>
+        result.IsSuccess &&
+        (_tool != Tool.Claude ||
+         (result.Snapshots!.Any(s => s.Window == UsageWindow.FiveHour) && result.Snapshots!.Any(s => s.Window == UsageWindow.Weekly)));
+
+    private bool IsKnownPartial(UsageResult result) =>
+        _tool == Tool.Claude &&
+        result.IsSuccess &&
+        result.Snapshots!.Count == 1 &&
+        _lastSingleWindow == result.Snapshots[0].Window;
 
     private UsageResult ParseScreen(string screen)
     {
@@ -372,7 +446,65 @@ public sealed class CliScrapeProvider : IUsageProvider
         return null;
     }
 
-    private static string SanitizeHint(string line) => TokenPattern.Replace(line, "[redacted]");
+    private static string SanitizeHint(string line)
+    {
+        var builder = new StringBuilder();
+        var previousRedacted = false;
+        foreach (var word in HintSeparatorPattern.Split(line))
+        {
+            if (word.Length == 0)
+            {
+                continue;
+            }
+
+            var redacted = !IsSafeHintWord(word);
+            if (redacted && previousRedacted)
+            {
+                continue;
+            }
+
+            if (builder.Length > 0)
+            {
+                builder.Append(' ');
+            }
+
+            builder.Append(redacted ? RedactedMarker : word);
+            previousRedacted = redacted;
+        }
+
+        return builder.ToString();
+    }
+
+    private static bool IsSafeHintWord(string word)
+    {
+        if (word.Length > HintWordMaxLength)
+        {
+            return false;
+        }
+
+        var core = word.Trim(HintPunctuation);
+        if (core.Length == 0)
+        {
+            return true;
+        }
+
+        if (core.Length <= 4 && core.All(char.IsAsciiDigit))
+        {
+            return true;
+        }
+
+        return core.Split('\'').All(IsPlainWord);
+    }
+
+    private static bool IsPlainWord(string part)
+    {
+        if (part.Length == 0 || !part.All(char.IsLetter))
+        {
+            return false;
+        }
+
+        return part.All(char.IsLower) || part.All(char.IsUpper) || (char.IsUpper(part[0]) && part.Skip(1).All(char.IsLower));
+    }
 
     public static string ResolveDefaultWorkingDirectory()
     {

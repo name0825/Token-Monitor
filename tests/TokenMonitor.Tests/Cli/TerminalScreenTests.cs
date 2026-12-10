@@ -148,6 +148,132 @@ public class TerminalScreenTests
     }
 
     [Fact]
+    public void LineFeed_AfterFillingLastColumn_DoesNotSkipLine()
+    {
+        var screen = new TerminalScreen(5, 4);
+
+        screen.Write("abcde\nX");
+
+        Assert.Equal("abcde\n    X", screen.Render());
+    }
+
+    [Fact]
+    public void Backspace_AfterFillingLastColumn_MovesToSecondLastColumn()
+    {
+        var screen = new TerminalScreen(5, 3);
+
+        screen.Write("abcde\bX");
+
+        Assert.Equal("abcXe", screen.Render());
+    }
+
+    [Fact]
+    public void EraseLine_AfterFillingLastColumn_ClearsPendingWrap()
+    {
+        var screen = new TerminalScreen(5, 3);
+
+        screen.Write("abcde\u001b[KX");
+
+        Assert.Equal("abcdX", screen.Render());
+    }
+
+    [Fact]
+    public void CarriageReturn_AfterFillingLastColumn_ClearsPendingWrap()
+    {
+        var screen = new TerminalScreen(5, 3);
+
+        screen.Write("abcde\rX");
+
+        Assert.Equal("Xbcde", screen.Render());
+    }
+
+    [Fact]
+    public void SaveCursor_PreservesPendingWrap_AcrossRestoreCursor()
+    {
+        var screen = new TerminalScreen(5, 3);
+
+        screen.Write("abcde\u001b7\u001b8X");
+
+        Assert.Equal("abcde\nX", screen.Render());
+    }
+
+    [Fact]
+    public void ReverseIndex_MovesUpOneRow()
+    {
+        var screen = new TerminalScreen(20, 3);
+
+        screen.Write("line1\r\nline2\u001bMX");
+
+        Assert.Equal("line1X\nline2", screen.Render());
+    }
+
+    [Fact]
+    public void ReverseIndex_AtTopRow_ScrollsContentDown()
+    {
+        var screen = new TerminalScreen(20, 3);
+
+        screen.Write("abc\u001bMX");
+
+        Assert.Equal("   X\nabc", screen.Render());
+    }
+
+    [Fact]
+    public void Index_And_NextLine_MoveDown()
+    {
+        var screen = new TerminalScreen(20, 4);
+
+        screen.Write("a\u001bDb\u001bEc");
+
+        Assert.Equal("a\n b\nc", screen.Render());
+    }
+
+    [Fact]
+    public void FullReset_ClearsScreenAndHomesCursor()
+    {
+        var screen = new TerminalScreen(20, 3);
+
+        screen.Write("abc\r\ndef\u001bcX");
+
+        Assert.Equal("X", screen.Render());
+    }
+
+    [Fact]
+    public void MalformedCsi_AbortedByEscape_FollowingSequenceStillApplies()
+    {
+        var screen = new TerminalScreen(20, 3);
+
+        screen.Write("a\u001b[1\u001b[2Cb");
+
+        Assert.Equal("a  b", screen.Render());
+    }
+
+    [Fact]
+    public void ControlCharactersInsideCsi_AreExecuted()
+    {
+        const string input = "ab\u001b[2\r\nCx";
+        var whole = new TerminalScreen(20, 3);
+        whole.Write(input);
+
+        var chunked = new TerminalScreen(20, 3);
+        foreach (var ch in input)
+            chunked.Write(ch.ToString());
+
+        Assert.Equal("ab\n  x", whole.Render());
+        Assert.Equal(whole.Render(), chunked.Render());
+    }
+
+    [Fact]
+    public void CsiBeyondCap_AcrossChunks_EscapeEndsDiscard()
+    {
+        var screen = new TerminalScreen(20, 5);
+
+        screen.Write("\u001b[" + new string('1', 5000));
+        screen.Write("11\u001b[2Cok");
+
+        Assert.Equal("  ok", screen.Render());
+    }
+
+    [Fact]
     public void SgrColorSequence_EmitsNoLiteralCharacters()
     {
         var screen = new TerminalScreen(20, 5);

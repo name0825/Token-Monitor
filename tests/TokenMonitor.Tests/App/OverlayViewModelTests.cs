@@ -41,6 +41,6 @@ public class OverlayViewModelTests
         vm.Tick(resetsAt.AddSeconds(1));
 
         Assert.Equal(0, vm.Claude.FiveHourPercent);
-        Assert.Equal("—", vm.Claude.FiveHourReset);
+        Assert.Equal("리셋됨", vm.Claude.FiveHourReset);
     }
 }

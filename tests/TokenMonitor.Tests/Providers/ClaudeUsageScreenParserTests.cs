@@ -30,6 +30,18 @@ public class ClaudeUsageScreenParserTests
     }
 
     [Fact]
+    public void Parse_DuplicateSectionTitles_UsesLastOccurrence()
+    {
+        var screen = "Current session\n10% used\nResets 11pm (Asia/Seoul)\n\nCurrent session\n70% used\nResets 11pm (Asia/Seoul)";
+        var observedAt = new DateTimeOffset(2026, 9, 16, 1, 0, 0, TimeSpan.Zero);
+
+        var result = ClaudeUsageScreenParser.Parse(screen, observedAt);
+
+        var snapshot = Assert.Single(result.Snapshots!);
+        Assert.Equal(70, snapshot.UsedPercent);
+    }
+
+    [Fact]
     public void Parse_TimeOnlyReset_RollsOverToNextDay_WhenAlreadyPast()
     {
         var screen = "Current session\n50% used\nResets 1am (Asia/Seoul)";

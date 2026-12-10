@@ -20,6 +20,18 @@ public sealed class PollingSchedule
 
     public TimeSpan CurrentDelay { get; private set; }
 
+    public bool IsBackingOff => _currentBackoff is not null;
+
+    public TimeSpan RecalculateDelay()
+    {
+        if (_currentBackoff is { } backoff)
+        {
+            CurrentDelay = TimeSpanMax(backoff, EffectiveInterval);
+        }
+
+        return CurrentDelay;
+    }
+
     public void UpdateInterval(TimeSpan interval)
     {
         if (interval <= TimeSpan.Zero)
