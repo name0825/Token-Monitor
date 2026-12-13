@@ -7,6 +7,9 @@ public sealed class SettingsStore
 {
     private const double MinimumOpacity = 0.2;
     private const double MaximumOpacity = 1.0;
+    private const double MinimumScale = 0.5;
+    private const double MaximumScale = 1.5;
+    private const double DefaultScale = 1.0;
     private const int DefaultPollingIntervalSeconds = 180;
     private const long MaximumFileBytes = 64 * 1024;
     private static readonly int[] AllowedPollingIntervalsSeconds = [3, 5, 10, 15, 30, 60, 180, 300, 600, 900, 1800];
@@ -73,6 +76,7 @@ public sealed class SettingsStore
             return settings with
             {
                 Opacity = ClampOpacity(settings.Opacity),
+                Scale = ClampScale(settings.Scale),
                 PollingIntervalSeconds = ValidatePollingInterval(settings.PollingIntervalSeconds),
             };
         }
@@ -103,6 +107,9 @@ public sealed class SettingsStore
 
     private static double ClampOpacity(double value) =>
         double.IsNaN(value) ? MaximumOpacity : Math.Clamp(value, MinimumOpacity, MaximumOpacity);
+
+    private static double ClampScale(double value) =>
+        double.IsNaN(value) ? DefaultScale : Math.Clamp(value, MinimumScale, MaximumScale);
 
     private static int ValidatePollingInterval(int seconds) =>
         Array.IndexOf(AllowedPollingIntervalsSeconds, seconds) >= 0 ? seconds : DefaultPollingIntervalSeconds;

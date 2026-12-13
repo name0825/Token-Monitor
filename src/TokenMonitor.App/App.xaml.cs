@@ -371,6 +371,8 @@ public partial class App : Application
             }
         }));
 
+        menu.Items.Add(CreateScaleMenu());
+
         menu.Items.Add(CreateIntervalMenu());
 
         MenuItem autoStart = new()
@@ -464,6 +466,47 @@ public partial class App : Application
     ];
 
     private const int PollingIntervalSecondsOptionsCount = 5;
+
+    private static readonly (string Label, double Scale)[] ScaleOptions =
+    [
+        ("70%", 0.7),
+        ("80%", 0.8),
+        ("90%", 0.9),
+        ("100%", 1.0),
+    ];
+
+    private MenuItem CreateScaleMenu()
+    {
+        MenuItem scaleMenu = new() { Header = "크기" };
+        List<MenuItem> items = new();
+
+        foreach (var (label, scale) in ScaleOptions)
+        {
+            MenuItem item = new()
+            {
+                Header = label,
+                IsCheckable = true,
+                IsChecked = Math.Abs(_settings.Scale - scale) < 0.001,
+            };
+
+            item.Click += (_, _) =>
+            {
+                _settings = _settings with { Scale = scale };
+                foreach (MenuItem other in items)
+                {
+                    other.IsChecked = ReferenceEquals(other, item);
+                }
+
+                _window?.ApplySettings(_settings);
+                _settingsStore.Save(_settings);
+            };
+
+            items.Add(item);
+            scaleMenu.Items.Add(item);
+        }
+
+        return scaleMenu;
+    }
 
     private MenuItem CreateIntervalMenu()
     {

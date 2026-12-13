@@ -28,6 +28,7 @@ public class SettingsStoreTests
             ClickThrough = true,
             AlwaysOnTop = false,
             Opacity = 0.5,
+            Scale = 0.8,
             ShowClaude = false,
             ShowCodex = true,
             ShowAntigravity = false,
@@ -78,6 +79,21 @@ public class SettingsStoreTests
         var settings = store.Load();
 
         Assert.Equal(expectedOpacity, settings.Opacity);
+    }
+
+    [Theory]
+    [InlineData("0.1", 0.5)]
+    [InlineData("3", 1.5)]
+    public void Load_ClampsScale(string storedScale, double expectedScale)
+    {
+        using var temp = new TempDirectory();
+        var path = Path.Combine(temp.Path, "settings.json");
+        File.WriteAllText(path, $"{{\"scale\":{storedScale}}}");
+        var store = new SettingsStore(path);
+
+        var settings = store.Load();
+
+        Assert.Equal(expectedScale, settings.Scale);
     }
 
     [Theory]

@@ -48,6 +48,10 @@ public partial class OverlayWindow : Window
         Topmost = settings.AlwaysOnTop;
         PanelBorder.Background = new SolidColorBrush(PanelColor) { Opacity = settings.Opacity };
 
+        bool scaled = Math.Abs(settings.Scale - 1.0) > 0.001;
+        PanelBorder.LayoutTransform = scaled ? new ScaleTransform(settings.Scale, settings.Scale) : Transform.Identity;
+        TextOptions.SetTextFormattingMode(this, scaled ? TextFormattingMode.Ideal : TextFormattingMode.Display);
+
         if (DataContext is OverlayViewModel viewModel)
         {
             viewModel.Claude.IsVisible = settings.ShowClaude;

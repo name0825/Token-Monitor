@@ -12,6 +12,8 @@ public sealed record OverlaySettings
 
     public double Opacity { get; init; } = 0.85;
 
+    public double Scale { get; init; } = 1.0;
+
     public bool ShowClaude { get; init; } = true;
 
     public bool ShowCodex { get; init; } = true;
