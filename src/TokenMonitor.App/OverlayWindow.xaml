@@ -24,7 +24,7 @@
                 <DataTemplate DataType="{x:Type vm:ToolUsageViewModel}">
                     <Grid Margin="0,3" Visibility="{Binding IsVisible, Converter={StaticResource BoolToVisibility}}">
                         <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="54" />
+                            <ColumnDefinition Width="66" />
                             <ColumnDefinition Width="Auto" />
                             <ColumnDefinition Width="Auto" />
                             <ColumnDefinition Width="36" />

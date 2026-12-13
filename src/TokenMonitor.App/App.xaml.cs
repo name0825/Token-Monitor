@@ -9,6 +9,7 @@ using H.NotifyIcon;
 using TokenMonitor.App.Settings;
 using TokenMonitor.App.ViewModels;
 using TokenMonitor.Core;
+using TokenMonitor.Providers.Antigravity;
 using TokenMonitor.Providers.Claude;
 using TokenMonitor.Providers.Cli;
 using TokenMonitor.Providers.Codex;
@@ -27,6 +28,7 @@ public partial class App : Application
     private HttpClient? _httpClient;
     private UsagePoller? _claudePoller;
     private UsagePoller? _codexPoller;
+    private UsagePoller? _antigravityPoller;
     private CliScrapeProvider? _claudeCli;
     private CliScrapeProvider? _codexCli;
     private CodexSessionWatcher? _codexWatcher;
@@ -81,9 +83,17 @@ public partial class App : Application
                 TimeSpan.FromMinutes(10),
                 TimeProvider.System),
             options);
+        _antigravityPoller = new UsagePoller(
+            new AntigravityCliProvider(),
+            new PollingOptions
+            {
+                Interval = TimeSpan.FromSeconds(_settings.PollingIntervalSeconds),
+                MinimumInterval = TimeSpan.FromSeconds(30),
+            });
 
         _claudePoller.Updated += OnPollerUpdated;
         _codexPoller.Updated += OnPollerUpdated;
+        _antigravityPoller.Updated += OnPollerUpdated;
 
         _codexWatcher = new CodexSessionWatcher(sessionsDirectory);
         _codexWatcher.Changed += OnCodexSessionsChanged;
@@ -110,6 +120,11 @@ public partial class App : Application
         if (_settings.ShowCodex)
         {
             _codexPoller.Start();
+        }
+
+        if (_settings.ShowAntigravity)
+        {
+            _antigravityPoller.Start();
         }
     }
 
@@ -141,6 +156,11 @@ public partial class App : Application
             _codexPoller.Updated -= OnPollerUpdated;
         }
 
+        if (_antigravityPoller is not null)
+        {
+            _antigravityPoller.Updated -= OnPollerUpdated;
+        }
+
         Task[] pendingRefreshes;
         lock (_refreshTasksLock)
         {
@@ -152,6 +172,7 @@ public partial class App : Application
             Task.WhenAll(
                 DisposePollerAsync(_claudePoller),
                 DisposePollerAsync(_codexPoller),
+                DisposePollerAsync(_antigravityPoller),
                 Task.WhenAll(pendingRefreshes)).Wait(ExitTimeout);
         }
         catch (Exception ex)
@@ -336,6 +357,20 @@ public partial class App : Application
             }
         }));
 
+        menu.Items.Add(CreateToggle("Antigravity 표시", _settings.ShowAntigravity, value =>
+        {
+            _settings = _settings with { ShowAntigravity = value };
+            _window?.ApplySettings(_settings);
+            if (value)
+            {
+                _antigravityPoller?.Start();
+            }
+            else
+            {
+                _antigravityPoller?.Stop();
+            }
+        }));
+
         menu.Items.Add(CreateIntervalMenu());
 
         MenuItem autoStart = new()
@@ -461,6 +496,7 @@ public partial class App : Application
                 TimeSpan interval = TimeSpan.FromSeconds(seconds);
                 _claudePoller?.UpdateInterval(interval);
                 _codexPoller?.UpdateInterval(interval);
+                _antigravityPoller?.UpdateInterval(interval);
                 _settingsStore.Save(_settings);
             };
 
@@ -505,6 +541,11 @@ public partial class App : Application
             }
 
             OnCodexSessionsChanged(this, EventArgs.Empty);
+        }
+
+        if (_settings.ShowAntigravity)
+        {
+            TrackRefreshTask(RefreshPollerAsync(_antigravityPoller));
         }
     }
 

@@ -1,6 +1,6 @@
 namespace TokenMonitor.Core;
 
-public record UsageSnapshot(Tool Tool, UsageWindow Window, double UsedPercent, DateTimeOffset? ResetsAt, DateTimeOffset ObservedAt, UsageOrigin Origin)
+public record UsageSnapshot(Tool Tool, UsageWindow Window, double UsedPercent, DateTimeOffset? ResetsAt, DateTimeOffset ObservedAt, UsageOrigin Origin, string? Group = null)
 {
     public UsageSnapshot AsOf(DateTimeOffset now)
     {

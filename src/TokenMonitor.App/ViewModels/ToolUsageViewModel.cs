@@ -14,6 +14,7 @@ public sealed class ToolUsageViewModel : INotifyPropertyChanged
     private static readonly Brush HighBrush = CreateBrush(0xE5, 0x39, 0x35);
 
     private readonly Tool _tool;
+    private readonly string? _group;
 
     private UsageSnapshot? _fiveHour;
     private UsageSnapshot? _weekly;
@@ -33,10 +34,17 @@ public sealed class ToolUsageViewModel : INotifyPropertyChanged
 
     private const string Placeholder = "—";
 
-    public ToolUsageViewModel(Tool tool)
+    public ToolUsageViewModel(Tool tool, string? group = null, string? displayName = null)
     {
         _tool = tool;
-        DisplayName = tool == Tool.Claude ? "Claude" : "Codex";
+        _group = group;
+        DisplayName = displayName ?? tool switch
+        {
+            Tool.Claude => "Claude",
+            Tool.Codex => "Codex",
+            Tool.Antigravity => "AGY",
+            _ => tool.ToString(),
+        };
     }
 
     public event PropertyChangedEventHandler? PropertyChanged;
@@ -134,7 +142,7 @@ public sealed class ToolUsageViewModel : INotifyPropertyChanged
 
             foreach (UsageSnapshot snapshot in snapshots)
             {
-                if (snapshot.Tool != _tool)
+                if (snapshot.Tool != _tool || snapshot.Group != _group)
                 {
                     continue;
                 }
@@ -228,7 +236,12 @@ public sealed class ToolUsageViewModel : INotifyPropertyChanged
     {
         string baseText = result.FailureKind switch
         {
-            UsageFailureKind.NotFound => _tool == Tool.Claude ? "자격 증명 없음" : "설정 없음",
+            UsageFailureKind.NotFound => _tool switch
+            {
+                Tool.Claude => "자격 증명 없음",
+                Tool.Antigravity => "agy CLI 없음",
+                _ => "설정 없음",
+            },
             UsageFailureKind.NoData => "데이터 없음",
             UsageFailureKind.Unauthorized => "인증 만료",
             UsageFailureKind.RateLimited => "요청 제한",

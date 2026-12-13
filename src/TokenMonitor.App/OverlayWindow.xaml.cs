@@ -52,6 +52,8 @@ public partial class OverlayWindow : Window
         {
             viewModel.Claude.IsVisible = settings.ShowClaude;
             viewModel.Codex.IsVisible = settings.ShowCodex;
+            viewModel.AntigravityGemini.IsVisible = settings.ShowAntigravity;
+            viewModel.AntigravityThirdParty.IsVisible = settings.ShowAntigravity;
         }
 
         NativeMethods.SetClickThrough(_handle, settings.ClickThrough);

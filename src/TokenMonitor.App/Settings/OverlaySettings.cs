@@ -16,5 +16,7 @@ public sealed record OverlaySettings
 
     public bool ShowCodex { get; init; } = true;
 
+    public bool ShowAntigravity { get; init; } = true;
+
     public int PollingIntervalSeconds { get; init; } = 180;
 }

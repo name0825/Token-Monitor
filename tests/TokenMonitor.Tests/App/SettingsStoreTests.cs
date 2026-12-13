@@ -30,6 +30,7 @@ public class SettingsStoreTests
             Opacity = 0.5,
             ShowClaude = false,
             ShowCodex = true,
+            ShowAntigravity = false,
         };
 
         store.Save(original);

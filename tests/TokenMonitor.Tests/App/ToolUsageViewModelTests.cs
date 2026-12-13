@@ -6,8 +6,8 @@ namespace TokenMonitor.Tests.App;
 
 public class ToolUsageViewModelTests
 {
-    private static UsageSnapshot Snapshot(Tool tool, UsageWindow window, double usedPercent, DateTimeOffset? resetsAt, DateTimeOffset observedAt, UsageOrigin origin = UsageOrigin.Api) =>
-        new(tool, window, usedPercent, resetsAt, observedAt, origin);
+    private static UsageSnapshot Snapshot(Tool tool, UsageWindow window, double usedPercent, DateTimeOffset? resetsAt, DateTimeOffset observedAt, UsageOrigin origin = UsageOrigin.Api, string? group = null) =>
+        new(tool, window, usedPercent, resetsAt, observedAt, origin, group);
 
     [Fact]
     public void Apply_Success_UpdatesPercentTextAndBarWidth()
@@ -81,6 +81,7 @@ public class ToolUsageViewModelTests
     [Theory]
     [InlineData(Tool.Claude, "자격 증명 없음")]
     [InlineData(Tool.Codex, "설정 없음")]
+    [InlineData(Tool.Antigravity, "agy CLI 없음")]
     public void Apply_NotFound_ShowsToolSpecificText(Tool tool, string expected)
     {
         var vm = new ToolUsageViewModel(tool);
@@ -218,5 +219,21 @@ public class ToolUsageViewModelTests
         Assert.Contains(nameof(vm.FiveHourPercent), raised);
         Assert.Contains(nameof(vm.FiveHourBarWidth), raised);
         Assert.Contains(nameof(vm.FiveHourBrush), raised);
+    }
+
+    [Fact]
+    public void Apply_FiltersSnapshotsByGroup()
+    {
+        var vm = new ToolUsageViewModel(Tool.Antigravity, AntigravityGroups.Gemini, "AGY Gem");
+        var now = DateTimeOffset.UtcNow;
+        var result = UsageResult.Success([
+            Snapshot(Tool.Antigravity, UsageWindow.FiveHour, 25, now.AddHours(2), now, UsageOrigin.Cli, AntigravityGroups.Gemini),
+            Snapshot(Tool.Antigravity, UsageWindow.FiveHour, 80, now.AddHours(2), now, UsageOrigin.Cli, AntigravityGroups.ThirdParty),
+        ]);
+
+        vm.Apply(result, now);
+
+        Assert.Equal("AGY Gem", vm.DisplayName);
+        Assert.Equal(25, vm.FiveHourPercent);
     }
 }
