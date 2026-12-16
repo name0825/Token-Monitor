@@ -1,3 +1,5 @@
+<img src="src/TokenMonitor.App/Assets/token-monitor.png" alt="" width="64" height="64" />
+
 # Token Monitor
 
 Claude Code, Codex, Antigravity의 사용량 한도(5시간 윈도우·주간 윈도우)를 **사용률(%)** 과 **리셋까지 남은 시간**으로 보여주는 Windows 데스크톱 오버레이입니다.

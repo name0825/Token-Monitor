@@ -168,6 +168,7 @@ public sealed class AntigravityCliProvider : IUsageProvider
             WorkingDirectory = Path.GetTempPath(),
         };
         startInfo.Environment["NoDefaultCurrentDirectoryInExePath"] = "1";
+        startInfo.Environment["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true";
 
         if (isBatch)
         {

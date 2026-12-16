@@ -10,6 +10,14 @@ internal static class NativeMethods
     private const int WS_EX_TRANSPARENT = 0x00000020;
     private const uint MONITOR_DEFAULTTONEAREST = 0x00000002;
     private const uint MONITOR_DEFAULTTONULL = 0x00000000;
+    private const int SM_CXSMICON = 49;
+    private const int SM_CYSMICON = 50;
+
+    [DllImport("user32.dll")]
+    private static extern int GetSystemMetrics(int nIndex);
+
+    public static System.Drawing.Size GetSmallIconSize() =>
+        new(GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
 
     [StructLayout(LayoutKind.Sequential)]
     private struct RECT

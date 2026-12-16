@@ -1,9 +1,6 @@
-using System.IO;
 using System.Net.Http;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Media;
-using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using H.NotifyIcon;
 using TokenMonitor.App.Settings;
@@ -398,56 +395,16 @@ public partial class App : Application
         };
         menu.Items.Add(exit);
 
+        Uri iconUri = new("pack://application:,,,/TokenMonitor.App;component/Assets/token-monitor.ico");
+        using var iconStream = GetResourceStream(iconUri).Stream;
         TaskbarIcon icon = new()
         {
             ToolTipText = "Token Monitor",
             ContextMenu = menu,
-            Icon = RasterizeTrayIcon((ImageSource)Resources["TrayIconImage"]),
+            Icon = new System.Drawing.Icon(iconStream, Interop.NativeMethods.GetSmallIconSize()),
         };
         icon.ForceCreate();
         return icon;
-    }
-
-    private static System.Drawing.Icon RasterizeTrayIcon(ImageSource source)
-    {
-        const int size = 32;
-        const int headerLength = 22;
-
-        DrawingVisual visual = new();
-        using (DrawingContext context = visual.RenderOpen())
-        {
-            context.DrawImage(source, new Rect(0, 0, size, size));
-        }
-
-        RenderTargetBitmap bitmap = new(size, size, 96, 96, PixelFormats.Pbgra32);
-        bitmap.Render(visual);
-        bitmap.Freeze();
-
-        PngBitmapEncoder encoder = new();
-        encoder.Frames.Add(BitmapFrame.Create(bitmap));
-
-        using MemoryStream png = new();
-        encoder.Save(png);
-        byte[] pngBytes = png.ToArray();
-
-        using MemoryStream ico = new();
-        BinaryWriter writer = new(ico);
-        writer.Write((short)0);
-        writer.Write((short)1);
-        writer.Write((short)1);
-        writer.Write((byte)size);
-        writer.Write((byte)size);
-        writer.Write((byte)0);
-        writer.Write((byte)0);
-        writer.Write((short)1);
-        writer.Write((short)32);
-        writer.Write(pngBytes.Length);
-        writer.Write(headerLength);
-        writer.Write(pngBytes);
-        writer.Flush();
-        ico.Position = 0;
-
-        return new System.Drawing.Icon(ico);
     }
 
     private static readonly (string Label, int Seconds)[] PollingIntervalOptions =
