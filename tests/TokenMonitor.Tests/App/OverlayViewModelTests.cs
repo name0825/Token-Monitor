@@ -30,7 +30,46 @@ public class OverlayViewModelTests
         Assert.Equal(10, vm.AntigravityGemini.WeeklyPercent);
         Assert.False(vm.AntigravityGemini.HasError);
         Assert.Equal(40, vm.AntigravityThirdParty.FiveHourPercent);
+        Assert.Equal("—", vm.AntigravityThirdParty.WeeklyText);
+        Assert.True(vm.AntigravityThirdParty.HasError);
+        Assert.Equal("최근 갱신에 주간 데이터 없음", vm.AntigravityThirdParty.ErrorText);
+    }
+
+    [Fact]
+    public void Apply_PartialAntigravityResult_MarksMissingWindowsAndGroupsUntilTheyReturn()
+    {
+        var vm = new OverlayViewModel();
+        var now = DateTimeOffset.UtcNow;
+        UsageSnapshot[] complete =
+        [
+            new(Tool.Antigravity, UsageWindow.FiveHour, 25, now.AddHours(2), now, UsageOrigin.Cli, AntigravityGroups.Gemini),
+            new(Tool.Antigravity, UsageWindow.Weekly, 10, now.AddDays(5), now, UsageOrigin.Cli, AntigravityGroups.Gemini),
+            new(Tool.Antigravity, UsageWindow.FiveHour, 40, now.AddHours(3), now, UsageOrigin.Cli, AntigravityGroups.ThirdParty),
+            new(Tool.Antigravity, UsageWindow.Weekly, 20, now.AddDays(6), now, UsageOrigin.Cli, AntigravityGroups.ThirdParty),
+        ];
+        vm.Apply(Tool.Antigravity, UsageResult.Success(complete), now);
+
+        var partialAt = now.AddMinutes(1);
+        var freshWeekly = complete[1] with { UsedPercent = 12, ObservedAt = partialAt };
+        vm.Apply(Tool.Antigravity, UsageResult.Success([freshWeekly]), partialAt);
+
+        Assert.Equal(25, vm.AntigravityGemini.FiveHourPercent);
+        Assert.Equal(12, vm.AntigravityGemini.WeeklyPercent);
+        Assert.True(vm.AntigravityGemini.HasError);
+        Assert.Equal("최근 갱신에 5시간 데이터 없음", vm.AntigravityGemini.ErrorText);
+        Assert.Equal(40, vm.AntigravityThirdParty.FiveHourPercent);
+        Assert.Equal(20, vm.AntigravityThirdParty.WeeklyPercent);
+        Assert.True(vm.AntigravityThirdParty.HasError);
+        Assert.Equal("최근 갱신에 그룹 데이터 없음", vm.AntigravityThirdParty.ErrorText);
+
+        var recoveredAt = partialAt.AddMinutes(1);
+        var recovered = complete.Select(snapshot => snapshot with { ObservedAt = recoveredAt }).ToArray();
+        vm.Apply(Tool.Antigravity, UsageResult.Success(recovered), recoveredAt);
+
+        Assert.False(vm.AntigravityGemini.HasError);
+        Assert.Empty(vm.AntigravityGemini.ErrorText);
         Assert.False(vm.AntigravityThirdParty.HasError);
+        Assert.Empty(vm.AntigravityThirdParty.ErrorText);
     }
 
     [Fact]

@@ -2,7 +2,6 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using TokenMonitor.Core;
 
 namespace TokenMonitor.Providers.Antigravity;
@@ -14,10 +13,6 @@ public delegate Task<AntigravityCommandResult> AntigravityCommandRunner(Cancella
 public sealed class AntigravityCliProvider : IUsageProvider
 {
     private static readonly TimeSpan HardTimeout = TimeSpan.FromSeconds(20);
-    private static readonly Regex RateLimitPattern = new(
-        @"rate[-_ ]?limit|too many requests|\b429\b",
-        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
-
     private readonly AntigravityCommandRunner _runner;
     private readonly TimeProvider _timeProvider;
     private readonly TimeSpan _timeout;
@@ -80,13 +75,10 @@ public sealed class AntigravityCliProvider : IUsageProvider
         if (result.ExitCode != 0)
         {
             var stdoutIsJson = IsJsonObject(result.StandardOutput);
-            if (stdoutIsJson)
+            var parsed = stdoutIsJson ? AntigravityUsageParser.Parse(result.StandardOutput, observedAt) : null;
+            if (parsed is { IsSuccess: true } or { FailureKind: UsageFailureKind.Unauthorized })
             {
-                var parsed = AntigravityUsageParser.Parse(result.StandardOutput, observedAt);
-                if (parsed.IsSuccess || parsed.FailureKind == UsageFailureKind.Unauthorized)
-                {
-                    return parsed;
-                }
+                return parsed;
             }
 
             if ((!stdoutIsJson && AntigravityUsageParser.ContainsAuthKeyword(result.StandardOutput))
@@ -95,8 +87,9 @@ public sealed class AntigravityCliProvider : IUsageProvider
                 return UsageResult.Failure(UsageFailureKind.Unauthorized, "Antigravity 로그인이 필요합니다");
             }
 
-            if ((!stdoutIsJson && ContainsRateLimitKeyword(result.StandardOutput))
-                || ContainsRateLimitKeyword(result.StandardError))
+            if (parsed?.FailureKind == UsageFailureKind.RateLimited
+                || (!stdoutIsJson && AntigravityUsageParser.ContainsRateLimitKeyword(result.StandardOutput))
+                || AntigravityUsageParser.ContainsRateLimitKeyword(result.StandardError))
             {
                 return UsageResult.Failure(UsageFailureKind.RateLimited, "요청 제한");
             }
@@ -232,16 +225,6 @@ public sealed class AntigravityCliProvider : IUsageProvider
         }
 
         return (stdoutTask.Result!, stderrTask.Result!);
-    }
-
-    private static bool ContainsRateLimitKeyword(string? text)
-    {
-        if (string.IsNullOrEmpty(text))
-        {
-            return false;
-        }
-
-        return RateLimitPattern.IsMatch(text);
     }
 
     private static bool IsJsonObject(string text)

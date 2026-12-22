@@ -26,6 +26,12 @@ internal static class CliResetTimeResolver
             }
 
             var instant = EarliestInstantAfter(candidate, zone, observedAt);
+            if (instant is not null && (yearly ? candidate.Year > 1 : candidate.Date > DateTime.MinValue))
+            {
+                var previous = yearly ? candidate.AddYears(-1) : candidate.AddDays(-1);
+                return LatestInstantWithin(previous, zone, observedAt, PastTolerance) ?? instant;
+            }
+
             if (instant is null)
             {
                 if (LatestInstantWithin(candidate, zone, observedAt, PastTolerance) is { } justPassed)

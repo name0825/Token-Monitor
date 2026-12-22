@@ -1,11 +1,16 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using TokenMonitor.Core;
 
 namespace TokenMonitor.Providers.Antigravity;
 
 public static class AntigravityUsageParser
 {
+    private static readonly Regex RateLimitPattern = new(
+        @"rate[-_ ]?limit|too many requests|\b429\b",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
     private static readonly string[] AuthKeywords =
     [
         "login",
@@ -47,6 +52,11 @@ public static class AntigravityUsageParser
                     if (ContainsAuthKeyword(responseText) || ContainsAuthKeyword(errorText))
                     {
                         return UsageResult.Failure(UsageFailureKind.Unauthorized, "Antigravity 로그인이 필요합니다");
+                    }
+
+                    if (ContainsRateLimitKeyword(responseText) || ContainsRateLimitKeyword(errorText))
+                    {
+                        return UsageResult.Failure(UsageFailureKind.RateLimited, "요청 제한");
                     }
 
                     return UsageResult.Failure(UsageFailureKind.Unavailable, "Antigravity 사용량 조회 실패");
@@ -130,6 +140,9 @@ public static class AntigravityUsageParser
             return UsageResult.Failure(UsageFailureKind.InvalidData, "No usable usage data found");
         }
     }
+
+    internal static bool ContainsRateLimitKeyword(string? text) =>
+        !string.IsNullOrEmpty(text) && RateLimitPattern.IsMatch(text);
 
     internal static bool ContainsAuthKeyword(string? text)
     {

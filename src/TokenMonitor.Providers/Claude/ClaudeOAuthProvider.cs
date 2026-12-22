@@ -113,7 +113,7 @@ public sealed class ClaudeOAuthProvider : IUsageProvider
 
             if (response.StatusCode == HttpStatusCode.TooManyRequests)
             {
-                RecordRateLimit(response, now);
+                RecordRateLimit(response, _timeProvider.GetUtcNow());
                 return UsageResult.Failure(UsageFailureKind.RateLimited, "Usage endpoint rate limited the request");
             }
 

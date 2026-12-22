@@ -83,6 +83,25 @@ public class CliScrapeProviderTests
         Assert.True(session.Disposed);
     }
 
+    [Theory]
+    [InlineData(Tool.Codex, "/status", "› /status extra")]
+    [InlineData(Tool.Codex, "/status", "› /status\n› /status   extra")]
+    [InlineData(Tool.Claude, "/usage", "────────────\n> /usage extra\n────────────")]
+    [InlineData(Tool.Claude, "/usage", "╭────╮\n│ > /usage extra │\n╰────╯")]
+    [InlineData(Tool.Claude, "/usage", "────────────\n> /usage\n────────────\n> /usage extra")]
+    [InlineData(Tool.Claude, "/usage", "────────────\n> /usage\n────────────\n> /usage   extra")]
+    public async Task GetUsageAsync_DoesNotSendEnter_WhenTypedCommandHasExtraText(Tool tool, string command, string typedScreen)
+    {
+        using var tempDirectory = new TempDirectory();
+        var session = new FakeCliSession("startup", string.Empty) { TypedScreen = typedScreen };
+        var provider = new CliScrapeProvider(tool, tempDirectory.Path, (_, _) => session, new FakeTimeProvider(DateTimeOffset.UtcNow));
+
+        var result = await provider.GetUsageAsync(CancellationToken.None);
+
+        Assert.Equal(UsageFailureKind.Unavailable, result.FailureKind);
+        Assert.Equal([command], session.Writes);
+    }
+
     [Fact]
     public async Task GetUsageAsync_SendsEnter_WhenCommandShownInBoxedClaudePrompt()
     {
@@ -697,13 +716,15 @@ public class CliScrapeProviderTests
         Assert.True(session.Disposed);
     }
 
-    [Fact]
-    public async Task GetUsageAsync_KeepsRetrying_WhenClaudeScreenShowsOnlyFiveHourSection()
+    [Theory]
+    [InlineData(Tool.Claude, "Current session\n50% used\nResets 1am (Asia/Seoul)")]
+    [InlineData(Tool.Codex, "│  5h limit:             [██████░░░░░░░░░░░░░░] 31% left (resets 6:16 PM) │")]
+    public async Task GetUsageAsync_KeepsRetrying_WhenScreenShowsOnlyFiveHourSection(Tool tool, string partial)
     {
         using var tempDirectory = new TempDirectory();
-        var session = new SequenceCliSession("Current session\n50% used\nResets 1am (Asia/Seoul)", ReadClaudeFixture());
+        var session = new SequenceCliSession(partial, tool == Tool.Claude ? ReadClaudeFixture() : ReadCodexFixture());
         var timeProvider = new AutoAdvanceTimeProvider(DateTimeOffset.UtcNow);
-        var provider = new CliScrapeProvider(Tool.Claude, tempDirectory.Path, (_, _) => session, timeProvider);
+        var provider = new CliScrapeProvider(tool, tempDirectory.Path, (_, _) => session, timeProvider);
 
         var result = await provider.GetUsageAsync(CancellationToken.None);
 
@@ -713,13 +734,16 @@ public class CliScrapeProviderTests
         Assert.Equal(1, timeProvider.DelayCount);
     }
 
-    [Fact]
-    public async Task GetUsageAsync_ReturnsPartialSuccess_WhenClaudeWeeklySectionNeverAppears()
+    [Theory]
+    [InlineData(Tool.Claude, "Current session\n50% used\nResets 1am (Asia/Seoul)", false)]
+    [InlineData(Tool.Codex, "│  5h limit:             [██████░░░░░░░░░░░░░░] 31% left (resets 6:16 PM) │", false)]
+    [InlineData(Tool.Codex, "│  5h limit:             [██████░░░░░░░░░░░░░░] 31% left (resets 6:16 PM) │", true)]
+    public async Task GetUsageAsync_PreservesPartialSuccess_WhenWeeklySectionNeverAppears(Tool tool, string partial, bool clearsScreen)
     {
         using var tempDirectory = new TempDirectory();
-        var session = new SequenceCliSession("Current session\n50% used\nResets 1am (Asia/Seoul)");
+        var session = new SequenceCliSession(partial, clearsScreen ? "Loading" : partial);
         var timeProvider = new AutoAdvanceTimeProvider(DateTimeOffset.UtcNow);
-        var provider = new CliScrapeProvider(Tool.Claude, tempDirectory.Path, (_, _) => session, timeProvider);
+        var provider = new CliScrapeProvider(tool, tempDirectory.Path, (_, _) => session, timeProvider);
 
         var result = await provider.GetUsageAsync(CancellationToken.None);
 

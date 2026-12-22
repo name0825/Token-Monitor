@@ -21,12 +21,13 @@ public sealed class CodexLogProvider : IUsageProvider
             return UsageResult.Failure(UsageFailureKind.NotFound, "Codex sessions directory not found");
         }
 
-        List<string> files;
+        List<(string Path, DateTime LastWriteTimeUtc)> files;
         try
         {
             files = Directory.EnumerateFiles(_sessionsDirectory, "rollout-*.jsonl", new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true, AttributesToSkip = 0, MatchType = MatchType.Win32 })
-                .OrderByDescending(GetLastWriteTimeUtcSafe)
-                .ThenByDescending(path => path, StringComparer.Ordinal)
+                .Select(path => (Path: path, LastWriteTimeUtc: GetLastWriteTimeUtcSafe(path)))
+                .OrderByDescending(file => file.LastWriteTimeUtc)
+                .ThenByDescending(file => file.Path, StringComparer.Ordinal)
                 .ToList();
         }
         catch (IOException)
@@ -43,20 +44,27 @@ public sealed class CodexLogProvider : IUsageProvider
             return UsageResult.Failure(UsageFailureKind.NoData, "No rollout files found");
         }
 
+        return await ReadLatestAsync(files, cancellationToken);
+    }
+
+    internal static async Task<UsageResult> ReadLatestAsync(
+        IReadOnlyList<(string Path, DateTime LastWriteTimeUtc)> files,
+        CancellationToken cancellationToken)
+    {
         UsageResult? latestResult = null;
         DateTimeOffset? latestObservedAt = null;
 
-        foreach (var file in files)
+        foreach (var (path, lastWriteTimeUtc) in files)
         {
             cancellationToken.ThrowIfCancellationRequested();
 
             if (latestObservedAt is not null &&
-                GetLastWriteTimeUtcSafe(file) < latestObservedAt.Value.UtcDateTime - WriteTimeSlack)
+                lastWriteTimeUtc < latestObservedAt.Value.UtcDateTime - WriteTimeSlack)
             {
                 break;
             }
 
-            var result = await TryParseFileAsync(file, cancellationToken);
+            var result = await TryParseFileAsync(path, cancellationToken);
             if (result is not { IsSuccess: true, Snapshots.Count: > 0 })
             {
                 continue;
@@ -73,7 +81,7 @@ public sealed class CodexLogProvider : IUsageProvider
         return latestResult ?? UsageResult.Failure(UsageFailureKind.NoData, "No qualifying rate limit data found in rollout files");
     }
 
-    private async Task<UsageResult?> TryParseFileAsync(string path, CancellationToken cancellationToken)
+    private static async Task<UsageResult?> TryParseFileAsync(string path, CancellationToken cancellationToken)
     {
         try
         {

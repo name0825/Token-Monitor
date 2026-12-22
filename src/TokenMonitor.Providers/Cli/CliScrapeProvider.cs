@@ -150,7 +150,7 @@ public sealed class CliScrapeProvider : IUsageProvider
 
             _lastRunAt = _timeProvider.GetUtcNow();
             _lastResult = result;
-            if (result.IsSuccess && _tool == Tool.Claude)
+            if (result.IsSuccess)
             {
                 _lastSingleWindow = result.Snapshots!.Count == 1 ? result.Snapshots[0].Window : null;
             }
@@ -331,7 +331,8 @@ public sealed class CliScrapeProvider : IUsageProvider
 
     private static bool ShowsTypedCommand(string screen, string command)
     {
-        var pattern = @"^[\s│┃|]*[>›❯»]\s*" + Regex.Escape(command) + @"(\s|[│┃|]|$)";
+        const string promptPattern = @"^[\s│┃|]*[>›❯»]\s*";
+        var pattern = promptPattern + Regex.Escape(command) + @"[\s│┃|]*$";
         var lines = screen.Split('\n');
         for (var i = lines.Length - 1; i >= 2; i--)
         {
@@ -340,6 +341,16 @@ public sealed class CliScrapeProvider : IUsageProvider
                 !string.IsNullOrWhiteSpace(lines[i - 1]) &&
                 !RulePattern.IsMatch(lines[i - 1].TrimEnd('\r')))
             {
+                for (var j = i + 1; j < lines.Length; j++)
+                {
+                    var line = lines[j].TrimEnd('\r');
+                    if (Regex.IsMatch(line, promptPattern, RegexOptions.CultureInvariant) &&
+                        !(char.IsWhiteSpace(line[0]) && SuggestionRowPattern.IsMatch(line)))
+                    {
+                        return false;
+                    }
+                }
+
                 return Regex.IsMatch(lines[i - 1].TrimEnd('\r'), pattern, RegexOptions.CultureInvariant);
             }
         }
@@ -347,7 +358,7 @@ public sealed class CliScrapeProvider : IUsageProvider
         for (var i = lines.Length - 1; i >= 0; i--)
         {
             var line = lines[i].TrimEnd('\r');
-            if (IsSkippableBelowComposer(line))
+            if (!Regex.IsMatch(line, promptPattern, RegexOptions.CultureInvariant) && IsSkippableBelowComposer(line))
             {
                 continue;
             }
@@ -365,13 +376,12 @@ public sealed class CliScrapeProvider : IUsageProvider
         SuggestionRowPattern.IsMatch(line) ||
         StatusLinePattern.IsMatch(line);
 
-    private bool IsComplete(UsageResult result) =>
+    private static bool IsComplete(UsageResult result) =>
         result.IsSuccess &&
-        (_tool != Tool.Claude ||
-         (result.Snapshots!.Any(s => s.Window == UsageWindow.FiveHour) && result.Snapshots!.Any(s => s.Window == UsageWindow.Weekly)));
+        result.Snapshots!.Any(s => s.Window == UsageWindow.FiveHour) &&
+        result.Snapshots!.Any(s => s.Window == UsageWindow.Weekly);
 
     private bool IsKnownPartial(UsageResult result) =>
-        _tool == Tool.Claude &&
         result.IsSuccess &&
         result.Snapshots!.Count == 1 &&
         _lastSingleWindow == result.Snapshots[0].Window;

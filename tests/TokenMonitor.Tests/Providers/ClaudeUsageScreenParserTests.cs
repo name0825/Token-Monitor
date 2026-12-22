@@ -41,6 +41,25 @@ public class ClaudeUsageScreenParserTests
         Assert.Equal(70, snapshot.UsedPercent);
     }
 
+    [Theory]
+    [InlineData("Loading…", null)]
+    [InlineData("32% used", 32.0)]
+    public void Parse_DoesNotBorrowUsageFromNextSection(string sessionUsage, double? expectedSessionPercent)
+    {
+        var screen = $"Current session\n{sessionUsage}\nCurrent week (all models)\n48% used\nResets Sep 18, 10pm";
+        var observedAt = new DateTimeOffset(2026, 9, 16, 5, 0, 0, TimeSpan.Zero);
+
+        var result = ClaudeUsageScreenParser.Parse(screen, observedAt, TimeZoneInfo.Utc);
+
+        Assert.True(result.IsSuccess);
+        var session = result.Snapshots!.SingleOrDefault(s => s.Window == UsageWindow.FiveHour);
+        Assert.Equal(expectedSessionPercent, session?.UsedPercent);
+        Assert.Null(session?.ResetsAt);
+        var weekly = Assert.Single(result.Snapshots!, s => s.Window == UsageWindow.Weekly);
+        Assert.Equal(48, weekly.UsedPercent);
+        Assert.Equal(new DateTimeOffset(2026, 9, 18, 22, 0, 0, TimeSpan.Zero), weekly.ResetsAt);
+    }
+
     [Fact]
     public void Parse_TimeOnlyReset_RollsOverToNextDay_WhenAlreadyPast()
     {

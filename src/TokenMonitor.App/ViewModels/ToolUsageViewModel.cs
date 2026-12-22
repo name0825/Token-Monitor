@@ -140,6 +140,8 @@ public sealed class ToolUsageViewModel : INotifyPropertyChanged
             HasError = !string.IsNullOrEmpty(result.FallbackWarning);
             ErrorText = HasError ? $"CLI 폴백 실패: {result.FallbackWarning}" : string.Empty;
 
+            bool hasFiveHour = false;
+            bool hasWeekly = false;
             foreach (UsageSnapshot snapshot in snapshots)
             {
                 if (snapshot.Tool != _tool || snapshot.Group != _group)
@@ -149,6 +151,7 @@ public sealed class ToolUsageViewModel : INotifyPropertyChanged
 
                 if (snapshot.Window == UsageWindow.FiveHour)
                 {
+                    hasFiveHour = true;
                     if (_fiveHour is null || snapshot.ObservedAt >= _fiveHour.ObservedAt)
                     {
                         _fiveHour = snapshot;
@@ -156,11 +159,23 @@ public sealed class ToolUsageViewModel : INotifyPropertyChanged
                 }
                 else
                 {
+                    hasWeekly = true;
                     if (_weekly is null || snapshot.ObservedAt >= _weekly.ObservedAt)
                     {
                         _weekly = snapshot;
                     }
                 }
+            }
+
+            if (_tool == Tool.Antigravity && (!hasFiveHour || !hasWeekly))
+            {
+                HasError = true;
+                ErrorText = (hasFiveHour, hasWeekly) switch
+                {
+                    (false, false) => "최근 갱신에 그룹 데이터 없음",
+                    (false, true) => "최근 갱신에 5시간 데이터 없음",
+                    _ => "최근 갱신에 주간 데이터 없음",
+                };
             }
 
             UsageSnapshot? latest = null;

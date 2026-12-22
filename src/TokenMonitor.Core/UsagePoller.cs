@@ -13,6 +13,7 @@ public sealed class UsagePoller : IAsyncDisposable
 
     private CancellationTokenSource? _runCts;
     private CancellationTokenSource? _delayCts;
+    private long? _delayStart;
     private Task? _loopTask;
     private long _generation;
     private bool _running;
@@ -52,6 +53,7 @@ public sealed class UsagePoller : IAsyncDisposable
             }
 
             _running = true;
+            _delayStart = null;
             _generation++;
             _runCts = CancellationTokenSource.CreateLinkedTokenSource(_disposeCts.Token);
             long generation = _generation;
@@ -87,6 +89,10 @@ public sealed class UsagePoller : IAsyncDisposable
         lock (_runLock)
         {
             _schedule.UpdateInterval(interval);
+            if (!_schedule.IsBackingOff)
+            {
+                _delayStart = null;
+            }
             _delayCts?.Cancel();
         }
     }
@@ -96,12 +102,16 @@ public sealed class UsagePoller : IAsyncDisposable
         ObjectDisposedException.ThrowIf(_disposed, this);
 
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _disposeCts.Token);
-        var result = await PollAsync(null, linkedCts.Token).ConfigureAwait(false);
-        lock (_runLock)
+        await _pollLock.WaitAsync(linkedCts.Token).ConfigureAwait(false);
+        try
         {
-            _schedule.Next(result);
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            return await PollLockedAsync(null, linkedCts.Token).ConfigureAwait(false);
         }
-        return result;
+        finally
+        {
+            _pollLock.Release();
+        }
     }
 
     private async Task RunLoopAsync(long generation, CancellationToken cancellationToken)
@@ -110,60 +120,52 @@ public sealed class UsagePoller : IAsyncDisposable
         {
             while (!cancellationToken.IsCancellationRequested)
             {
-                var result = await PollAsync(generation, cancellationToken).ConfigureAwait(false);
-
-                long delayStart = _timeProvider.GetTimestamp();
-                bool scheduled = false;
-                while (true)
+                using var delayCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                TimeSpan remaining;
+                await _pollLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+                try
                 {
-                    using var delayCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                    TimeSpan delay;
                     lock (_runLock)
                     {
-                        if (generation != _generation)
+                        if (generation != _generation || _disposed)
                         {
                             return;
                         }
 
-                        if (!scheduled)
+                        remaining = _delayStart is { } start
+                            ? _schedule.RecalculateDelay() - _timeProvider.GetElapsedTime(start)
+                            : TimeSpan.Zero;
+                        if (remaining > TimeSpan.Zero)
                         {
-                            _schedule.Next(result);
-                            scheduled = true;
-                        }
-
-                        delay = _schedule.RecalculateDelay();
-                        _delayCts = delayCts;
-                    }
-
-                    try
-                    {
-                        TimeSpan remaining = delay - _timeProvider.GetElapsedTime(delayStart);
-                        if (remaining <= TimeSpan.Zero)
-                        {
-                            break;
-                        }
-
-                        await Task.Delay(remaining, _timeProvider, delayCts.Token).ConfigureAwait(false);
-                        break;
-                    }
-                    catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-                    {
-                        lock (_runLock)
-                        {
-                            if (!_schedule.IsBackingOff)
-                            {
-                                break;
-                            }
+                            _delayCts = delayCts;
                         }
                     }
-                    finally
+
+                    if (remaining <= TimeSpan.Zero)
                     {
-                        lock (_runLock)
+                        await PollLockedAsync(generation, cancellationToken).ConfigureAwait(false);
+                        continue;
+                    }
+                }
+                finally
+                {
+                    _pollLock.Release();
+                }
+
+                try
+                {
+                    await Task.Delay(remaining, _timeProvider, delayCts.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                {
+                }
+                finally
+                {
+                    lock (_runLock)
+                    {
+                        if (ReferenceEquals(_delayCts, delayCts))
                         {
-                            if (ReferenceEquals(_delayCts, delayCts))
-                            {
-                                _delayCts = null;
-                            }
+                            _delayCts = null;
                         }
                     }
                 }
@@ -174,49 +176,38 @@ public sealed class UsagePoller : IAsyncDisposable
         }
     }
 
-    private async Task<UsageResult> PollAsync(long? generation, CancellationToken cancellationToken)
+    private async Task<UsageResult> PollLockedAsync(long? generation, CancellationToken cancellationToken)
     {
-        await _pollLock.WaitAsync(cancellationToken).ConfigureAwait(false);
-        if (_disposed)
-        {
-            _pollLock.Release();
-            throw new ObjectDisposedException(GetType().FullName);
-        }
-
+        UsageResult result;
         try
         {
-            UsageResult result;
-            try
-            {
-                result = await _provider.GetUsageAsync(cancellationToken).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                throw;
-            }
-            catch (Exception ex)
-            {
-                result = UsageResult.Failure(UsageFailureKind.Unavailable, ex.Message);
-            }
-
-            lock (_runLock)
-            {
-                if (generation is not null && generation != _generation)
-                {
-                    throw new OperationCanceledException(cancellationToken);
-                }
-
-                Latest = result;
-                LatestAt = _timeProvider.GetUtcNow();
-            }
-
-            RaiseUpdated(result);
-            return result;
+            result = await _provider.GetUsageAsync(cancellationToken).ConfigureAwait(false);
         }
-        finally
+        catch (OperationCanceledException)
         {
-            _pollLock.Release();
+            throw;
         }
+        catch (Exception ex)
+        {
+            result = UsageResult.Failure(UsageFailureKind.Unavailable, ex.Message);
+        }
+
+        lock (_runLock)
+        {
+            if (generation is not null && generation != _generation)
+            {
+                throw new OperationCanceledException(cancellationToken);
+            }
+
+            Latest = result;
+            LatestAt = _timeProvider.GetUtcNow();
+            _schedule.Next(result);
+            _delayStart = _timeProvider.GetTimestamp();
+            _delayCts?.Cancel();
+        }
+
+        RaiseUpdated(result);
+        return result;
     }
 
     private void RaiseUpdated(UsageResult result)

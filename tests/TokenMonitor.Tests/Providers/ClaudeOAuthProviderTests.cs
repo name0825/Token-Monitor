@@ -423,6 +423,39 @@ public class ClaudeOAuthProviderTests
         Assert.Equal(3, handler.Requests.Count);
     }
 
+    [Theory]
+    [InlineData(null, 60)]
+    [InlineData(5, 5)]
+    public async Task GetUsageAsync_StartsRateLimitCooldownWhenResponseArrives(int? retryAfterSeconds, int expectedCooldownSeconds)
+    {
+        using var tempDir = new TempDirectory();
+        var now = DateTimeOffset.Parse("2026-09-16T00:00:00+00:00");
+        var credentialsPath = WriteCredentialsFile(tempDir.Path, now.AddHours(10));
+        var time = new FakeTimeProvider(now);
+        var responseDelay = TimeSpan.FromSeconds(10);
+        TimeSpan? retryAfter = retryAfterSeconds is int seconds ? TimeSpan.FromSeconds(seconds) : null;
+        var handler = new FakeHttpMessageHandler((_, _) =>
+        {
+            time.Now += responseDelay;
+            return Task.FromResult(RateLimitedResponse(retryAfter));
+        });
+        using var httpClient = new HttpClient(handler);
+        var provider = new ClaudeOAuthProvider(httpClient, credentialsPath, time);
+
+        var first = await provider.GetUsageAsync(CancellationToken.None);
+        Assert.Equal(UsageFailureKind.RateLimited, first.FailureKind);
+
+        var retryAt = (now + responseDelay).AddSeconds(expectedCooldownSeconds);
+        time.Now = retryAt.AddSeconds(-1);
+        var gated = await provider.GetUsageAsync(CancellationToken.None);
+        Assert.Equal(UsageFailureKind.RateLimited, gated.FailureKind);
+        Assert.Single(handler.Requests);
+
+        time.Now = retryAt;
+        await provider.GetUsageAsync(CancellationToken.None);
+        Assert.Equal(2, handler.Requests.Count);
+    }
+
     [Fact]
     public async Task GetUsageAsync_ResetsRateLimitBackoff_AfterSuccess()
     {

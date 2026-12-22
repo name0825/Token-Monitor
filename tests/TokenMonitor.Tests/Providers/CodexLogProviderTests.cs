@@ -138,6 +138,23 @@ public class CodexLogProviderTests
     }
 
     [Fact]
+    public async Task ReadLatestAsync_ContinuesPastFileRemovedAfterSorting()
+    {
+        using var tempDir = new TempDirectory();
+        var firstWrite = new DateTime(2026, 9, 15, 12, 3, 0, DateTimeKind.Utc);
+        var first = WriteRolloutFile(tempDir.Path, "rollout-first.jsonl", LineA, firstWrite);
+        var missing = Path.Combine(Path.GetDirectoryName(first)!, "rollout-removed.jsonl");
+        var last = WriteRolloutFile(tempDir.Path, "rollout-last.jsonl", LineB, firstWrite.AddMinutes(-2));
+
+        var result = await CodexLogProvider.ReadLatestAsync(
+            [(first, firstWrite), (missing, firstWrite.AddMinutes(-1)), (last, firstWrite.AddMinutes(-2))],
+            CancellationToken.None);
+
+        Assert.True(result.IsSuccess);
+        Assert.Equal(99.0, Assert.Single(result.Snapshots!, s => s.Window == UsageWindow.FiveHour).UsedPercent);
+    }
+
+    [Fact]
     public async Task GetUsageAsync_FindsNewestEmbeddedTimestamp_BeforeLargeOlderTail()
     {
         using var tempDir = new TempDirectory();

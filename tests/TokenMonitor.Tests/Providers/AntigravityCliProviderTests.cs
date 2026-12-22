@@ -10,13 +10,16 @@ public class AntigravityCliProviderTests
     private static string ReadFixture() =>
         File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", "antigravity", "usage-response.json"));
 
-    [Fact]
-    public async Task GetUsageAsync_ReturnsSnapshots_WhenExitCodeIsZero()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public async Task GetUsageAsync_ReturnsSnapshots_WhenSuccessfulJsonContainsRateLimitText(int exitCode)
     {
         var now = DateTimeOffset.Parse("2026-12-13T12:50:00Z");
         var time = new FakeTimeProvider(now);
+        var json = ReadFixture().Insert(1, """ "error": "HTTP 429", """);
         var provider = new AntigravityCliProvider(
-            _ => Task.FromResult(new AntigravityCommandResult(0, ReadFixture(), string.Empty)),
+            _ => Task.FromResult(new AntigravityCommandResult(exitCode, json, string.Empty)),
             time);
 
         var result = await provider.GetUsageAsync(CancellationToken.None);
@@ -92,11 +95,13 @@ public class AntigravityCliProviderTests
         Assert.Equal(expectedKind, result.FailureKind);
     }
 
-    [Fact]
-    public async Task GetUsageAsync_NonZeroExitCode_StderrAuthKeywordStillWins_WhenStdoutIsJson()
+    [Theory]
+    [InlineData("""{"status":"ERROR"}""")]
+    [InlineData("""{"status":"ERROR","response":"HTTP 429"}""")]
+    public async Task GetUsageAsync_NonZeroExitCode_StderrAuthKeywordStillWins_WhenStdoutIsJson(string stdout)
     {
         var provider = new AntigravityCliProvider(
-            _ => Task.FromResult(new AntigravityCommandResult(1, "{\"status\":\"ERROR\"}", "please login")),
+            _ => Task.FromResult(new AntigravityCommandResult(1, stdout, "please login")),
             new FakeTimeProvider(DateTimeOffset.UtcNow));
 
         var result = await provider.GetUsageAsync(CancellationToken.None);
@@ -116,6 +121,24 @@ public class AntigravityCliProviderTests
 
         Assert.False(result.IsSuccess);
         Assert.Equal(UsageFailureKind.Unauthorized, result.FailureKind);
+    }
+
+    [Theory]
+    [InlineData(0, "response", "HTTP 429")]
+    [InlineData(0, "error", "rate-limit exceeded")]
+    [InlineData(1, "response", "HTTP 429")]
+    [InlineData(1, "error", "too many requests")]
+    public async Task GetUsageAsync_ReturnsRateLimited_WhenJsonErrorReportsRateLimit(int exitCode, string field, string message)
+    {
+        var json = $$"""{"status":"ERROR","{{field}}":"{{message}}"}""";
+        var provider = new AntigravityCliProvider(
+            _ => Task.FromResult(new AntigravityCommandResult(exitCode, json, string.Empty)),
+            new FakeTimeProvider(DateTimeOffset.UtcNow));
+
+        var result = await provider.GetUsageAsync(CancellationToken.None);
+
+        Assert.False(result.IsSuccess);
+        Assert.Equal(UsageFailureKind.RateLimited, result.FailureKind);
     }
 
     [Fact]

@@ -33,6 +33,7 @@ public partial class App : Application
     private OverlayWindow? _window;
     private DispatcherTimer? _tickTimer;
     private Mutex? _singleInstanceMutex;
+    private bool _startupCompleted;
     private int _codexRefreshing;
     private int _codexRefreshPending;
     private readonly System.Collections.Concurrent.ConcurrentQueue<long> _codexBypassTokens = new();
@@ -55,6 +56,21 @@ public partial class App : Application
         DispatcherUnhandledException += OnDispatcherUnhandledException;
         TaskScheduler.UnobservedTaskException += OnUnobservedTaskException;
 
+        try
+        {
+            InitializeApp();
+            _startupCompleted = true;
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine(ex.GetType().FullName);
+            _window?.AllowClose();
+            Shutdown(1);
+        }
+    }
+
+    private void InitializeApp()
+    {
         _settings = _settingsStore.Load();
 
         _httpClient = new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(30) };
@@ -133,7 +149,10 @@ public partial class App : Application
             return;
         }
 
-        _settingsStore.Save(_settings);
+        if (_startupCompleted)
+        {
+            _settingsStore.Save(_settings);
+        }
 
         _tickTimer?.Stop();
 
@@ -181,6 +200,7 @@ public partial class App : Application
         _httpClient?.Dispose();
 
         DispatcherUnhandledException -= OnDispatcherUnhandledException;
+        TaskScheduler.UnobservedTaskException -= OnUnobservedTaskException;
 
         _singleInstanceMutex.ReleaseMutex();
         _singleInstanceMutex.Dispose();
@@ -250,7 +270,7 @@ public partial class App : Application
         Interlocked.Exchange(ref _codexRefreshPending, 1);
         if (Interlocked.CompareExchange(ref _codexRefreshing, 1, 0) == 0)
         {
-            TrackRefreshTask(RefreshCodexAsync());
+            TrackRefreshTask(Task.Run(RefreshCodexAsync));
         }
     }
 
@@ -403,7 +423,7 @@ public partial class App : Application
             ContextMenu = menu,
             Icon = new System.Drawing.Icon(iconStream, Interop.NativeMethods.GetSmallIconSize()),
         };
-        icon.ForceCreate();
+        icon.ForceCreate(enablesEfficiencyMode: false);
         return icon;
     }
 

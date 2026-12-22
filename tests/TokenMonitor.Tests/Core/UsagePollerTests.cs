@@ -1,3 +1,4 @@
+using System.Threading.Channels;
 using TokenMonitor.Core;
 using TokenMonitor.Tests.TestSupport;
 
@@ -81,6 +82,105 @@ public class UsagePollerTests
         Assert.True(result.IsSuccess);
         Assert.Equal(result, poller.Latest);
         Assert.NotNull(poller.LatestAt);
+    }
+
+    public enum RefreshTiming
+    {
+        BeforeTimerRegistration,
+        DuringDelay,
+        TimerExpiresDuringRefresh,
+    }
+
+    [Theory]
+    [InlineData(RefreshTiming.BeforeTimerRegistration, false)]
+    [InlineData(RefreshTiming.BeforeTimerRegistration, true)]
+    [InlineData(RefreshTiming.DuringDelay, false)]
+    [InlineData(RefreshTiming.DuringDelay, true)]
+    [InlineData(RefreshTiming.TimerExpiresDuringRefresh, false)]
+    [InlineData(RefreshTiming.TimerExpiresDuringRefresh, true)]
+    public async Task RefreshAsync_RebasesNextAutomaticPollOnRefreshResult(RefreshTiming timing, bool refreshRateLimited)
+    {
+        var clock = new PollingClock();
+        var timeout = TimeSpan.FromSeconds(5);
+        var options = new PollingOptions
+        {
+            Interval = TimeSpan.FromMinutes(1),
+            InitialBackoff = TimeSpan.FromMinutes(10),
+        };
+        var limited = UsageResult.Failure(UsageFailureKind.RateLimited, "429");
+        var first = refreshRateLimited ? SuccessResult() : limited;
+        var refreshed = refreshRateLimited ? limited : SuccessResult();
+        var manualResponse = new TaskCompletionSource<UsageResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var nextAutomaticPoll = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var callCount = 0;
+        var provider = new FakeUsageProvider(Tool.Claude, _ =>
+        {
+            switch (Interlocked.Increment(ref callCount))
+            {
+                case 1:
+                    return Task.FromResult(first);
+                case 2:
+                    return manualResponse.Task;
+                default:
+                    nextAutomaticPoll.TrySetResult();
+                    return Task.FromResult(SuccessResult());
+            }
+        });
+        await using var poller = new UsagePoller(provider, options, clock);
+        var refreshStarted = new TaskCompletionSource<Task<UsageResult>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (timing == RefreshTiming.BeforeTimerRegistration)
+        {
+            poller.Updated += (_, result) =>
+            {
+                if (ReferenceEquals(result, first))
+                {
+                    refreshStarted.SetResult(poller.RefreshAsync());
+                }
+            };
+        }
+
+        poller.Start();
+        if (timing != RefreshTiming.BeforeTimerRegistration)
+        {
+            var pending = await clock.NextTimerAsync().WaitAsync(timeout);
+            Assert.Equal(refreshRateLimited ? options.Interval : options.InitialBackoff, pending.Delay);
+            refreshStarted.SetResult(poller.RefreshAsync());
+            if (timing == RefreshTiming.TimerExpiresDuringRefresh)
+            {
+                clock.Advance(pending.Delay);
+                pending.Fire();
+            }
+        }
+
+        var refresh = await refreshStarted.Task.WaitAsync(timeout);
+        clock.Advance(TimeSpan.FromSeconds(10));
+        manualResponse.SetResult(refreshed);
+        Assert.Same(refreshed, await refresh.WaitAsync(timeout));
+        var next = await clock.NextTimerAsync().WaitAsync(timeout);
+        Assert.Equal(refreshRateLimited ? options.InitialBackoff : options.Interval, next.Delay);
+        Assert.Equal(2, Volatile.Read(ref callCount));
+
+        clock.Advance(next.Delay);
+        next.Fire();
+        await nextAutomaticPoll.Task.WaitAsync(timeout);
+        Assert.Equal(3, Volatile.Read(ref callCount));
+    }
+
+    private sealed class PollingClock : TimeProvider
+    {
+        private readonly Channel<(TimeSpan Delay, Action Fire)> _timers = Channel.CreateUnbounded<(TimeSpan, Action)>();
+        private long _timestamp;
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override long GetTimestamp() => Interlocked.Read(ref _timestamp);
+        public void Advance(TimeSpan elapsed) => Interlocked.Add(ref _timestamp, elapsed.Ticks);
+        public Task<(TimeSpan Delay, Action Fire)> NextTimerAsync() => _timers.Reader.ReadAsync().AsTask();
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            _timers.Writer.TryWrite((dueTime, () => callback(state)));
+            return base.CreateTimer(callback, state, Timeout.InfiniteTimeSpan, period);
+        }
     }
 
     [Fact]

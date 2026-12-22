@@ -46,6 +46,30 @@ public class CliResetTimeResolverTests
         Assert.Equal(new DateTimeOffset(2026, 3, 15, 9, 0, 0, TimeSpan.Zero), result);
     }
 
+    [Theory]
+    [InlineData(null, null)]
+    [InlineData(12, 31)]
+    public void ResetBeforeMidnight_WithinTolerance_ReturnsPreviousDate(int? month, int? day)
+    {
+        var observedAt = new DateTimeOffset(2026, 1, 1, 0, 4, 0, TimeSpan.Zero);
+
+        var result = CliResetTimeResolver.ResolveNextOccurrence(observedAt, Utc, hour: 23, minute: 59, month: month, day: day);
+
+        Assert.Equal(new DateTimeOffset(2025, 12, 31, 23, 59, 0, TimeSpan.Zero), result);
+    }
+
+    [Theory]
+    [InlineData(null, null, 1, 1)]
+    [InlineData(12, 31, 12, 31)]
+    public void ResetBeforeMidnight_BeyondTolerance_ReturnsFutureDate(int? month, int? day, int expectedMonth, int expectedDay)
+    {
+        var observedAt = new DateTimeOffset(2026, 1, 1, 0, 5, 0, TimeSpan.Zero);
+
+        var result = CliResetTimeResolver.ResolveNextOccurrence(observedAt, Utc, hour: 23, minute: 59, month: month, day: day);
+
+        Assert.Equal(new DateTimeOffset(2026, expectedMonth, expectedDay, 23, 59, 0, TimeSpan.Zero), result);
+    }
+
     [Fact]
     public void TimeOnly_PassedBeyondTolerance_RollsToNextDay()
     {

@@ -5,6 +5,8 @@ namespace TokenMonitor.Providers.Cli;
 public static class ClaudeUsageScreenParser
 {
     private const int SectionLookaheadLines = 4;
+    private const string SessionTitle = "Current session";
+    private const string WeeklyTitle = "Current week (all models)";
 
     public static UsageResult Parse(string screen, DateTimeOffset observedAt, TimeZoneInfo? localZone = null)
     {
@@ -17,8 +19,8 @@ public static class ClaudeUsageScreenParser
         var lines = screen.Replace("\r\n", "\n").Split('\n');
 
         var snapshots = new List<UsageSnapshot>();
-        TryAddSection(lines, "Current session", UsageWindow.FiveHour, observedAt, zone, snapshots);
-        TryAddSection(lines, "Current week (all models)", UsageWindow.Weekly, observedAt, zone, snapshots);
+        TryAddSection(lines, SessionTitle, UsageWindow.FiveHour, observedAt, zone, snapshots);
+        TryAddSection(lines, WeeklyTitle, UsageWindow.Weekly, observedAt, zone, snapshots);
 
         return snapshots.Count == 0
             ? UsageResult.Failure(UsageFailureKind.InvalidData, "No usage sections found in CLI screen")
@@ -45,6 +47,12 @@ public static class ClaudeUsageScreenParser
         var end = Math.Min(lines.Length, titleIndex + 1 + SectionLookaheadLines);
         for (var i = titleIndex + 1; i < end; i++)
         {
+            var heading = lines[i].Trim();
+            if (heading == SessionTitle || heading.StartsWith("Current week (", StringComparison.Ordinal))
+            {
+                break;
+            }
+
             if (usedPercent is null)
             {
                 var percentMatch = CliScreenPatterns.ClaudeUsedPercent().Match(lines[i]);
